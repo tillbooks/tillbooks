@@ -511,6 +511,18 @@ describe('Recurring, controls and provenance', () => {
     expect(within(detail).getByText(de.recurring.history.skippedHint)).toBeVisible();
   });
 
+  it('a run whose invoice was refused for VAT on a day without duty says so in words, and what to do', async () => {
+    const user = userEvent.setup();
+    renderRecurring({
+      ...baseCanned(),
+      get_recurring_schedule: ok({ schedule: SCHEDULE(), runs: [RUN({ outcome: 'failed', error: 'vat_outside_duty', documentNumber: null, documentStatus: 'draft' })] }),
+    });
+    await user.click(await screen.findByRole('button', { name: 'Beratung Muster AG' }));
+    const detail = await screen.findByRole('region', { name: de.recurring.history.title });
+    expect(within(detail).getByText(de.recurring.outcome.failed)).toBeInTheDocument();
+    expect(within(detail).getByText(de.recurring.error.vat_outside_duty)).toBeInTheDocument();
+  });
+
   it('renders a discarded period as its own outcome, not as an error', async () => {
     const user = userEvent.setup();
     renderRecurring({

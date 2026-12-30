@@ -29,7 +29,9 @@ import { reverseOwnedEntry, DOCUMENT_REVERSAL_OWNER } from '../ledger/reverseEnt
 import { buildVatLines, computeLineTax } from '../vat/applyVat.js';
 import { getSetting } from '../settings/settings.js';
 import { needsTaxCode } from '../vat/needsTaxCode.js';
+import { bearsNoVat } from '../vat/saldoGenerations.js';
 // D232 S3a: the issue-time half of the sales-line guards (US-A10.7 direction, US-A10.14 period).
+import { refuseVatOutsideDuty } from '../vat/outsideDuty.js';
 import { judgeLinePeriod, wrongVatDirection } from './lineGuards.js';
 import { transitionDocument, getDocument, assertTransition, lineSupplyDate, ISSUE_DAY } from './document.js';
 import { bookToday } from './documentNumbering.js';
@@ -136,15 +138,17 @@ export interface UncodedLineWarning {
  * The ONE issue-day judgement (setting read once): `refusal` under `refuse`, `warning` under `allow`, both null when
  * every line carries a code or the book is not VAT-registered on `issueDay`. `issueDay` is the day the issue act
  * already read (A10's `issue_date`), never a second clock read. The refusal names the first line (`position`,
- * `field`, as every `needs_tax_code` does), every uncoded line (`positions`), the day judged and the setting. A pure
+ * `field`, as every `needs_tax_code` does), every uncoded line (`positions`), the day judged and the setting. A line
+ * whose stated supply lies wholly on days the company bears no VAT needs none: its turnover belongs in no return. A pure
  * read.
  */
 export function issueDayTaxCodeJudgement(
   ctx: WorkspaceContext,
   doc: Pick<DocumentRow, 'id'>,
-  lines: readonly { position: number; tax_code: string | null }[],
+  allLines: readonly { position: number; tax_code: string | null; supplyDate?: string | null; supplyPeriodEnd?: string | null }[],
   issueDay: string,
 ): { refusal: Result | null; warning: UncodedLineWarning | null } {
+  const lines = allLines.map((l) => ({ position: l.position, tax_code: (l.tax_code ?? '') === '' && typeof l.supplyDate === 'string' && bearsNoVat(ctx, l.supplyDate, l.supplyPeriodEnd) ? 'none' : l.tax_code }));
   const missing = needsTaxCode(ctx, lines.map((l) => ({ taxCode: l.tax_code })), { invoiceId: doc.id, issueDay }, issueDay);
   if (missing === null) return { refusal: null, warning: null };
   const isUncoded = (l: { tax_code: string | null }): boolean => typeof l.tax_code !== 'string' || l.tax_code.length === 0;
@@ -172,7 +176,7 @@ export function issueDayTaxCodeJudgement(
 export function issueDayTaxCodeRefusal(
   ctx: WorkspaceContext,
   doc: Pick<DocumentRow, 'id'>,
-  lines: readonly { position: number; tax_code: string | null }[],
+  lines: readonly { position: number; tax_code: string | null; supplyDate?: string | null; supplyPeriodEnd?: string | null }[],
   issueDay: string,
 ): Result | null {
   return issueDayTaxCodeJudgement(ctx, doc, lines, issueDay).refusal;
@@ -337,8 +341,12 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
   // D270: a line without a VAT code is judged again on the issue day, the day the entry is dated, before anything is
   // written (a refusal aborts the issue: no number, no entry). Every issue path runs here (Studio, agent, A12 tick).
   // Under `allow` the issue goes on and says so (critic F1): the warning rides the poster's answer, which A10 passes on.
-  const taxCodeJudgement = issueDayTaxCodeJudgement(ctx, doc, lines, entryDate);
+  const taxCodeJudgement = issueDayTaxCodeJudgement(ctx, doc, lines.map((l) => ({ position: l.position, tax_code: l.tax_code, supplyDate: lineSupplyDate(l, doc), supplyPeriodEnd: l.supply_period_end ?? null })), entryDate);
   if (taxCodeJudgement.refusal !== null) return taxCodeJudgement.refusal;
+
+  // No invoice shows VAT for a supply of a day on which the company bears none (MWSTG Art. 27 Abs. 1): every such line is named, nothing is written.
+  const undue = refuseVatOutsideDuty(ctx, lines.map((l) => ({ position: l.position, taxCode: l.tax_code, day: lineSupplyDate(l, doc) ?? entryDate })), { documentId: doc.id }, 'sale');
+  if (undue !== null) return undue;
 
   // D00 S4a (US-D00.18): every SET line passes the Art. 19 test here, inside the issue transaction, at its supply
   // date with its own code, and its basis is recorded on the line; a refusal aborts the issue (no number, no entry,

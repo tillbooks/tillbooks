@@ -382,6 +382,7 @@
       "notAvailable": "Ein Entwurf hat noch keine Nummer und darum weder Referenz noch PDF.",
       "sendFailed": "Der Versand hat nicht geklappt. Die Rechnung bleibt ausgestellt, du kannst es also erneut versuchen.",
       "notAnInvoice": "Dieser Beleg ist keine Rechnung.",
+      "vatOutsideDuty": "Position {number} trägt den MWST-Code {code}, aber am {day} ist die Firma nicht MWST-pflichtig. Wähle «Keine MWST» auf jeder Position, die an einem Tag ohne MWST-Pflicht geleistet wurde, und setze das Leistungsdatum. Reicht ein Leistungszeitraum über den Tag der Änderung, teile die Position an diesem Tag. Ist die Firma auch heute nicht pflichtig, nimm den Code auch beim Artikel weg.",
       "needsSupplyDate": "Position {number} mit {code} braucht ein Leistungsdatum. Setz das Datum auf den Tag der Leistung oder gib der Position ihr eigenes Leistungsdatum."
     }
   },

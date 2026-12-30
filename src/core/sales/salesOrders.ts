@@ -41,6 +41,7 @@ import { SO_STATUSES, soCanTransition } from './salesOrderEnums.js';
 // D235 W0 (US-D03.9): the one chokepoint that derives what an order line has billed.
 import { deriveStatus, issuedQty, refreshOrderLines } from './orderInvoiceLink.js';
 // D235 W0 (US-D03.11): the one VAT-code chokepoint shared with A12 and B04.
+import { bearsNoVat } from '../vat/saldoGenerations.js';
 import { needsTaxCode } from '../vat/needsTaxCode.js';
 // D235 W0 (US-D03.12): the Leistungsdatum an invoice line from an order states.
 import { planSupplyDates } from './orderSupplyDates.js';
@@ -1222,8 +1223,11 @@ export function salesOrderInvoice(
   // D235 W0 (US-D03.12): each billable line becomes one invoice line per VAT era (or per Lieferschein under
   // sales_orders.supply_date_lines = per_delivery), dated by the quote's stated date, else the ship days.
   const goodsPlanned = planSupplyDates(ctx, billable.filter((b) => !chargeLine(b.line)));
-  // The charge counts as delivered with the goods: it states the first Leistungsdatum of this invoice.
-  const firstDay = goodsPlanned.find((p) => p.supplyDate !== null)?.supplyDate ?? null;
+  // The charge counts as delivered with the goods: it states the first Leistungsdatum of this invoice. Where that is a day without VAT duty
+  // and other goods of the invoice are taxed, it goes with the first taxed ones: its split over the codes is the whole invoice's.
+  const datedDay = goodsPlanned.find((p) => p.supplyDate !== null)?.supplyDate ?? null;
+  const taxedGoods = datedDay !== null && bearsNoVat(ctx, datedDay) ? goodsPlanned.find((p) => !bearsNoVat(ctx, p.supplyDate ?? invoiceDay)) : undefined;
+  const firstDay = taxedGoods === undefined ? datedDay : taxedGoods.supplyDate;
   const planned: (PlannedLine & { taxCode?: string | null; unitPriceMinor?: number })[] = [
     ...goodsPlanned,
     ...charges.map((c) => ({

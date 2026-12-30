@@ -5,6 +5,251 @@ All notable changes to TILL are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A pre-release such as a beta makes no
 compatibility promise yet, so back up before every upgrade.
 
+## [1.0.0-beta.11.2] - 2026-12-30
+
+A small release with two repairs, cut from 1.0.0-beta.11.1. Please upgrade: the first error can lose bookings,
+the second puts VAT on the papers of a company without VAT. If your company is liable for VAT all year, the
+second one does not concern you. No database upgrade: the schema generation stays at 33. Nothing to switch on,
+and no booking is changed.
+
+### Fixed
+
+- **Copying your books into a test environment no longer puts later bookings at risk.** This concerns you if
+  you copied your books while TILL was running, with «Umgebung erstellen» or by refreshing an environment.
+  After that, the running TILL no longer kept other programs away from its latest bookings. If a second
+  program then opened the same books, such as your agent through `till mcp`, two things could go wrong.
+  Bookings made after the copy could be gone when TILL crashed or was stopped by force. And when both
+  programs booked, some of those bookings could be lost even if you closed TILL properly, without any
+  message. Every version up to 1.0.0-beta.11.1 has the error. Without such a copy nothing was at risk.
+
+  Before you upgrade: if you made a copy and TILL has been running since, close it properly first. If a
+  second program was open after a copy, look through your newest bookings and invoices. The repair keeps
+  bookings from getting lost, but it cannot bring back one that is gone.
+  - Auf Deutsch: **Das Kopieren deiner Bücher in eine Testumgebung gefährdet keine späteren Buchungen
+    mehr.** Das betrifft dich, wenn du deine Bücher bei laufendem TILL kopiert hast, mit «Umgebung
+    erstellen» oder beim Auffrischen einer Umgebung. Danach hielt das laufende TILL andere Programme nicht
+    mehr von seinen neusten Buchungen fern. Öffnete ein zweites Programm dieselben Bücher, etwa dein Agent
+    über `till mcp`, konnten Buchungen nach der Kopie weg sein, wenn TILL abstürzte oder hart beendet
+    wurde. Buchten beide Programme, konnten Buchungen auch dann fehlen, wenn du TILL normal geschlossen
+    hast, und zwar ohne Meldung. Den Fehler haben alle Versionen bis 1.0.0-beta.11.1. Ohne eine solche
+    Kopie bestand keine Gefahr. Hast du kopiert und TILL läuft seither, schliesse es vor dem Upgrade
+    normal. War nach der Kopie ein zweites Programm offen, schau deine neusten Buchungen und Rechnungen
+    durch. Eine verlorene Buchung bringt das Upgrade nicht zurück.
+- **A company without VAT no longer issues invoices with VAT.** Until now, a line with a VAT code, for example
+  from the article, put VAT on the issued invoice and booked it on account 2200, although you told TILL that
+  your company is not liable. A supplier bill with a code booked input VAT on 1170 or 1171. Every version up to
+  1.0.0-beta.11.1 has the error. Now TILL refuses such an invoice or bill, and «MWST korrigieren» with a VAT
+  code, names the first line and books nothing. The day of the supply decides: an invoice you write in January
+  for work done in December is judged by the December day. The price TILL sends to your shop has no VAT on top
+  either. Credit notes and voids still take back the VAT an older invoice or bill has booked.
+
+  **When TILL refuses:** choose «Keine MWST» on every line supplied on a day without VAT duty. In an invoice you
+  write by hand, «Datum» at the top is the day of the supply. On a supplier bill, enter the amount including
+  VAT. If a recurring invoice is refused, its draft waits and Pendenzen shows it: correct the draft and the
+  recurring invoice.
+
+  **If your company is not liable and will not be soon:** take the VAT code off your articles and send them to
+  your shop once more. Write open offers anew, and orders from which nothing is delivered or billed yet, because
+  they still show the VAT. If an order is already delivered or billed in part, keep it and choose «Keine MWST» on
+  its invoices.
+
+  **If your company joins the VAT or leaves it on 1 January,** do not do that, but these steps:
+  1. Leave the codes on your articles, offers, orders and recurring invoices.
+  2. By 31 December, bill everything supplied by then, also from orders delivered in part, and enter the supplier
+     bills for it. If you join, choose «Keine MWST» on every line. If you leave, keep the codes.
+  3. On 1 January, before the first invoice, let your agent enter the change with that date, and approve its
+     proposal: the change counts only then. If your company never had VAT, the approval also creates the
+     standard VAT codes. Not earlier, because the till follows at once, and after a leave your articles bring no
+     code any more. Not in the Studio, because it has no field for the day, and the change then counts for all
+     past days too. If that has happened, do not simply add the date, because that can no longer be put right.
+     The Studio cannot set the company back either. Let your agent first set it back to what it was, without a
+     date, and approve that. Only then let it enter the change with its date.
+  4. Then send your articles to the shop, because it keeps the last price.
+  5. If you join, write offers without VAT codes anew, and give recurring invoices without codes one. For an order
+     without codes, choose «Rest streichen» or cancel it, and write the rest as a new order.
+
+  If something supplied before 1 January is billed only after it, TILL needs the day of the supply. Goods
+  delivered from an order bring it along. For anything else, set «Datum» on the invoice or «Leistungsdatum» on the
+  supplier bill to that day. Then choose «Keine MWST» if you have joined, or keep the code if you have left. An
+  order without codes gives no invoice once you are liable: write that one by hand. The order stays open, so do
+  not bill it again.
+
+  Two more cases. If you supply a service from an older order only after a leave, set «Datum» on its invoice to
+  the day of the supply and choose «Keine MWST». «Datum» shows today, but it counts only once you change it: for
+  today, pick another day and then today. If a service period runs past 1 January, write two invoices by hand,
+  one for each side, and do not bill that service from its order again.
+  - Auf Deutsch: **Eine Firma ohne MWST stellt keine Rechnungen mit MWST mehr aus.** Bisher setzte eine Zeile mit
+    MWST-Code, zum Beispiel vom Artikel, die MWST auf die Rechnung und buchte sie auf Konto 2200, obwohl du TILL
+    gesagt hast, dass deine Firma nicht MWST-pflichtig ist. Eine Lieferantenrechnung mit Code buchte Vorsteuer auf
+    1170 oder 1171. Den Fehler haben alle Versionen bis 1.0.0-beta.11.1. Jetzt lehnt TILL eine solche Rechnung oder
+    Lieferantenrechnung ab, ebenso «MWST korrigieren» mit einem MWST-Code, nennt die erste Zeile und bucht nichts.
+    Es zählt der Tag der Leistung: Eine Rechnung vom Januar für Arbeit im Dezember wird nach dem Tag im Dezember
+    beurteilt. Auch der Preis, den TILL an deinen Shop sendet, enthält keine MWST mehr. Gutschriften und Stornos
+    nehmen die MWST weiterhin zurück, die eine ältere Rechnung oder Lieferantenrechnung gebucht hat.
+
+    **Wenn TILL ablehnt:** Wähl «Keine MWST» auf jeder Zeile, die an einem Tag ohne MWST-Pflicht geleistet wurde.
+    In einer Rechnung von Hand ist «Datum» oben der Tag der Leistung. Gib bei einer Lieferantenrechnung den
+    Betrag mit MWST ein. Wird eine Serienrechnung abgelehnt, wartet ihr Entwurf und erscheint in den Pendenzen:
+    Korrigiere den Entwurf und die Serie.
+
+    **Ist deine Firma nicht pflichtig und wird es auch nicht bald:** Nimm den MWST-Code von deinen Artikeln und
+    sende sie noch einmal an den Shop. Schreib offene Offerten neu, ebenso Aufträge, aus denen noch nichts
+    geliefert oder verrechnet ist, denn sie zeigen die MWST noch. Ist ein Auftrag schon zum Teil geliefert oder
+    verrechnet, behalte ihn und wähl «Keine MWST» auf seinen Rechnungen.
+
+    **Wird deine Firma auf den 1. Januar pflichtig oder endet die Pflicht dann,** mach das nicht, sondern diese
+    Schritte:
+    1. Lass die Codes auf Artikeln, Offerten, Aufträgen und Serienrechnungen.
+    2. Verrechne bis 31. Dezember alles, was bis dann geleistet ist, auch aus Aufträgen, die erst zum Teil
+       geliefert sind, und erfasse die Lieferantenrechnungen dafür. Wirst du pflichtig, wähl auf jeder Zeile
+       «Keine MWST». Endet die Pflicht, lass die Codes stehen.
+    3. Lass deinen Agenten die Änderung am 1. Januar vor der ersten Rechnung eintragen, mit diesem Datum, und
+       genehmige seinen Vorschlag: Erst dann gilt sie. Hatte deine Firma noch nie MWST, legt die Genehmigung
+       auch die Standard-MWST-Codes an. Nicht früher, denn die Kasse folgt sofort, und nach dem Ende der Pflicht
+       bringen deine Artikel keinen Code mehr mit. Nicht im Studio, denn dort gibt es kein Feld für den Tag, und
+       die Änderung gilt dann auch für alle vergangenen Tage. Ist das schon passiert, trag das Datum nicht
+       einfach nach, denn das lässt sich nicht mehr korrigieren. Auch zurückstellen kann das Studio die Firma
+       nicht. Lass deinen Agenten sie zuerst ohne Datum auf den alten Stand zurückstellen und genehmige das.
+       Erst danach lass ihn die Änderung mit ihrem Datum eintragen.
+    4. Sende danach deine Artikel an den Shop, denn er behält den letzten Preis.
+    5. Wirst du pflichtig, schreib Offerten ohne MWST-Codes neu und gib Serienrechnungen ohne Code einen. Bei einem
+       Auftrag ohne Codes wähl «Rest streichen» oder storniere ihn, und schreib den Rest als neuen Auftrag.
+
+    Verrechnest du etwas erst nach dem 1. Januar, das vorher geleistet wurde, braucht TILL den Tag der Leistung.
+    Ware, die aus einem Auftrag geliefert ist, bringt ihn mit. Setz ihn sonst bei «Datum» auf der Rechnung oder bei
+    «Leistungsdatum» auf der Lieferantenrechnung. Wähl dann «Keine MWST», wenn du pflichtig geworden bist, oder
+    lass den Code, wenn die Pflicht geendet hat. Ein Auftrag ohne Codes gibt keine Rechnung mehr, sobald du
+    pflichtig bist: Schreib diese von Hand. Der Auftrag bleibt offen, verrechne ihn nicht noch einmal.
+
+    Zwei weitere Fälle. Leistest du eine Dienstleistung aus einem älteren Auftrag erst nach dem Ende der
+    Pflicht, setz auf ihrer Rechnung «Datum» auf den Tag der Leistung und wähl «Keine MWST». «Datum» zeigt heute
+    an, zählt aber erst, wenn du es änderst: Wähl für heute zuerst einen anderen Tag und dann heute. Reicht ein
+    Leistungszeitraum über den 1. Januar, schreib zwei Rechnungen von Hand, eine für jede Seite, und verrechne
+    diese Leistung nicht noch einmal aus dem Auftrag.
+
+### Known errors in this version
+
+- **A company without VAT can still see or book VAT in some places.** The repair comes with the next beta.
+  - Offers and orders show the VAT when a line has a code. The invoice comes to less.
+  - Bookings from a bank line, expense claims, supplier credits without a bill, imported payouts, bookings by
+    hand and cash book entries book the VAT of a code you choose. Choose none there, and take it off your bank
+    rules, expense categories and the set-up of the payout import.
+  - The till follows a change of the VAT duty as soon as it is entered, not from its first day.
+  - TILL takes only 1 January as the first day of a change. If yours is another day, ask your accountant before
+    you enter anything.
+  - After your company has left the VAT, an invoice or supplier bill with VAT that you enter then for an earlier
+    supply is in no VAT return of TILL, and no warning says so. Add that VAT to your last return by hand.
+  - After your company has left the VAT, an invoice for an earlier supply goes out without VAT when its line has
+    no VAT code, and no warning says so. Check the code on every such line before you issue it.
+  - After your company has left the VAT, two things still book VAT: a line with a VAT code whose service period
+    runs past that day, and a reminder fee for an invoice with VAT. Bill such a period with two invoices, and set
+    the fee to 0.
+  - Shipping of an order that is billed only in part without VAT stops the next invoice of that order. This
+    happens with the setting that bills shipping with each invoice, when you billed only a part of it, or when
+    you credited a part of it. TILL asks for a reason, and the Studio has no field for it. Delete that draft and
+    write an invoice by hand for the rest, with the shipping that is still due. The order then stays open, so do
+    not bill it again.
+  - Auf Deutsch: **Eine Firma ohne MWST kann an einigen Stellen noch MWST sehen oder buchen.** Die Korrektur
+    kommt mit der nächsten Beta.
+    - Offerten und Aufträge zeigen die MWST, wenn eine Zeile einen Code hat. Die Rechnung fällt tiefer aus.
+    - Buchungen aus einer Bankzeile, Spesen, Lieferantengutschriften ohne Rechnung, importierte Auszahlungen,
+      Buchungen von Hand und Kassenbuch-Einträge buchen die MWST eines Codes, den du wählst. Wähl dort keinen und
+      nimm ihn bei deinen Buchungsregeln, Spesenkategorien und der Einrichtung des Auszahlungs-Imports weg.
+    - Die Kasse folgt einer Änderung der MWST-Pflicht, sobald sie eingetragen ist, und nicht erst ab ihrem Tag.
+    - TILL nimmt nur den 1. Januar als ersten Tag einer Änderung. Ist es bei dir ein anderer Tag, frag deinen
+      Treuhänder, bevor du etwas einträgst.
+    - Hat die MWST-Pflicht deiner Firma geendet, fehlt eine Rechnung oder Lieferantenrechnung mit MWST, die du erst
+      dann für eine frühere Leistung erfasst, in jeder MWST-Abrechnung von TILL, und keine Warnung sagt es. Zähl
+      diese MWST in deiner letzten Abrechnung von Hand dazu.
+    - Hat die MWST-Pflicht deiner Firma geendet, geht eine Rechnung für eine frühere Leistung ohne MWST hinaus,
+      wenn ihre Zeile keinen MWST-Code hat, und keine Warnung sagt es. Prüf den Code auf jeder solchen Zeile,
+      bevor du sie ausstellst.
+    - Hat die MWST-Pflicht deiner Firma geendet, buchen zwei Dinge noch MWST: eine Zeile mit MWST-Code, deren
+      Leistungszeitraum über diesen Tag hinausgeht, und eine Mahngebühr zu einer Rechnung mit MWST. Verrechne einen
+      solchen Zeitraum mit zwei Rechnungen und setz die Gebühr auf 0.
+    - Versandkosten eines Auftrags, die nur zum Teil ohne MWST verrechnet sind, halten die nächste Rechnung aus
+      diesem Auftrag auf. Das passiert mit der Einstellung, die sie mit jeder Rechnung verrechnet, wenn du nur
+      einen Teil davon verrechnet hast oder wenn du einen Teil davon gutgeschrieben hast. TILL fragt nach einem
+      Grund, und im Studio gibt es dafür kein Feld. Lösch diesen Entwurf und schreib für den Rest eine Rechnung
+      von Hand, mit den Versandkosten, die noch offen sind. Der Auftrag bleibt danach offen, verrechne ihn nicht
+      noch einmal.
+- **Closing a month does not tell you about waiting proposals.** The month-end checklist and the VAT return
+  leave out what your agent proposed and nobody has decided yet. A supplier bill that still waits can be
+  missing from a return you mark as filed, and after that it can no longer be approved into that period.
+  Approve or reject every waiting proposal before you close a month or mark a return as filed.
+  - Auf Deutsch: **Der Monatsabschluss meldet offene Vorschläge nicht.** Die Checkliste zum Monatsende und
+    die MWST-Abrechnung lassen weg, was dein Agent vorgeschlagen hat und noch niemand entschieden hat. Eine
+    wartende Lieferantenrechnung kann so in einer Abrechnung fehlen, die du als eingereicht markierst, und
+    lässt sich danach nicht mehr in diese Periode buchen. Genehmige alle offenen Vorschläge oder lehne
+    sie ab, bevor du einen Monat abschliesst oder eine Abrechnung als eingereicht markierst.
+
+### VAT that is booked already
+
+- **A company without VAT may have booked VAT with an older version. So you find it and put it right.** If your
+  company joins the VAT soon, do it before that day. If it is liable today, or no longer liable but was before,
+  go through the steps with your accountant first: a correction then changes a VAT return.
+
+  **To find it:** open the Kontoblatt of accounts 2200, 1170 and 1171 under Berichte and set «Von» to the day you
+  started with TILL. At first it shows the current business year only. If your company was never liable, the
+  lines there come from this error, except tax on services from abroad, which you may owe.
+
+  **To put it right,** as long as no year is closed and no VAT return is filed:
+  - An issued invoice: if the customer has paid it, reverse the payment first. Create a credit note for the
+    whole invoice, issue it, then issue a new invoice with «Keine MWST» and the same supply date. Write it by
+    hand, also when the first one came from an order: this part of the order stays billed, so do not deliver or
+    bill it again. Send your customer both and write that they revoke and replace the first invoice, which the
+    credit note names. Then record the payment on the new invoice. What the customer paid too much is the VAT,
+    and you owe it to them.
+  - A supplier bill: open the bill and choose «MWST korrigieren», then «Keine MWST». That also works when it is
+    paid. If TILL refuses, for example because the bill has several lines, first check that its month is open.
+    Then reverse its payment, void it, enter it again without a VAT code and record the payment again.
+  - Any other line: reverse the booking and book it again without a VAT code.
+
+  Corrections carry the day you make them, so the old balance stays in a month that is already closed. The
+  exception is a booking or payment that came from a bank line: you reverse it under Bank, and TILL does that
+  on its original day, so its month must be open. If a year is closed, a return is filed or the three accounts
+  do not come to zero, ask your accountant or the tax office (ESTV) before you correct anything.
+
+  Who shows VAT without being entitled to it owes it, unless the customer gets a written document that names
+  the first invoice and revokes it, or you can show that the federal government lost no tax, for example
+  because the customer deducted none (MWSTG Art. 27, ESTV MWST-Info 16, section 2.5). That goes for sales in
+  your shop with VAT on the receipt too.
+  - Auf Deutsch: **Eine Firma ohne MWST kann mit einer älteren Version MWST gebucht haben. So findest du sie und
+    bringst es in Ordnung.** Wird deine Firma bald MWST-pflichtig, mach es vor diesem Tag. Ist sie heute pflichtig,
+    oder war sie es früher, geh die Schritte zuerst mit deinem Treuhänder durch: Eine Korrektur ändert dann eine
+    MWST-Abrechnung.
+
+    **So findest du es:** Öffne unter «Berichte» das Kontoblatt der Konten 2200, 1170 und 1171 und setz «Von» auf
+    den Tag, an dem du mit TILL begonnen hast. Es zeigt zuerst nur das laufende Geschäftsjahr. War deine Firma nie
+    pflichtig, kommen die Zeilen dort von diesem Fehler, ausser der Steuer auf Leistungen aus dem Ausland, die du
+    schulden kannst.
+
+    **So bringst du es in Ordnung,** solange kein Jahr abgeschlossen und keine Abrechnung eingereicht ist:
+    - Eine ausgestellte Rechnung: Hat der Kunde sie bezahlt, storniere zuerst die Zahlung. Erstelle eine
+      Gutschrift über die ganze Rechnung, stell sie aus und stell dann eine neue Rechnung mit «Keine MWST» und
+      dem gleichen Leistungsdatum aus. Schreib sie von Hand, auch wenn die erste aus einem Auftrag kam: Dieser
+      Teil des Auftrags bleibt verrechnet, liefere und verrechne ihn nicht noch einmal. Schick deinem Kunden
+      beide und schreib dazu, dass sie die erste Rechnung widerrufen und ersetzen. Die Gutschrift nennt deren
+      Nummer. Erfasse danach die Zahlung auf der neuen Rechnung. Was der Kunde zu viel bezahlt hat, ist die
+      MWST, und die schuldest du ihm.
+    - Eine Lieferantenrechnung: Öffne die Rechnung und wähl «MWST korrigieren», dann «Keine MWST». Das geht auch,
+      wenn sie bezahlt ist. Lehnt TILL das ab, zum Beispiel weil die Rechnung mehrere Zeilen hat, schau zuerst, ob
+      ihr Monat offen ist. Storniere dann ihre Zahlung, storniere die Rechnung, erfasse sie ohne MWST-Code neu und
+      erfasse die Zahlung wieder.
+    - Jede andere Zeile: Storniere die Buchung und buche sie ohne MWST-Code neu.
+
+    Korrekturen tragen das Datum, an dem du sie machst. In einem abgeschlossenen Monat bleibt der alte Saldo also
+    stehen. Ausgenommen ist, was aus einer Bankzeile kommt: Eine solche Buchung oder Zahlung stornierst du
+    unter Bank, und TILL bucht das auf ihren ursprünglichen Tag. Ihr Monat muss dafür offen sein. Ist ein Jahr
+    abgeschlossen, eine Abrechnung eingereicht oder kommen die drei Konten nicht auf null, frag deinen
+    Treuhänder oder die ESTV, bevor du etwas korrigierst.
+
+    Wer MWST ausweist, ohne dazu berechtigt zu sein, schuldet sie. Das gilt nicht, wenn der Kunde ein
+    schriftliches Dokument bekommt, das auf die erste Rechnung verweist und sie widerruft, oder wenn du
+    glaubhaft machst, dass dem Bund keine Steuer entgangen ist, etwa weil der Kunde keine Vorsteuer abgezogen
+    hat (MWSTG Art. 27, ESTV MWST-Info 16, Ziffer 2.5). Das gilt auch für Verkäufe in deinem Shop mit MWST auf
+    der Quittung.
+
 ## [1.0.0-beta.11.1] - 2026-12-25
 
 A small release with two repairs, cut from 1.0.0-beta.11. One of them closes a security hole, so please

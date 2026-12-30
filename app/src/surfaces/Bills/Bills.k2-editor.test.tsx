@@ -271,6 +271,7 @@ describe('kr-list-errors: every refusal of the bill verbs explains itself', () =
     [{ error: 'posting_verification_failed' }, 'bills.error.postingCheckFailed'],
     [{ error: 'vat_build_failed', reason: 'x' }, 'bills.error.vatBuildFailed'],
     [{ error: 'period_locked' }, 'bills.error.periodLocked'],
+    [{ error: 'vat_outside_duty', taxCode: 'VST-M', day: '2026-12-10', position: 1 }, 'bills.error.vatOutsideDuty'],
     [{ error: 'needs_fx_rate', currency: 'EUR', date: '2026-07-01' }, 'bills.error.needsFxRate'],
     [{ error: 'archived_tax_code' }, 'bills.error.archivedTaxCode'],
     [{ error: 'receipt_already_booked' }, 'bills.error.receiptAlreadyBooked'],

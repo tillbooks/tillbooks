@@ -1604,6 +1604,7 @@ const DEFINITE_REFUSALS: ReadonlySet<string> = new Set([
   'needs_fx_rate',
   'invalid_fx_rate',
   'archived_tax_code',
+  'vat_outside_duty',
   'vat_build_failed',
   'receipt_already_booked',
   'permission_denied',
@@ -1661,6 +1662,8 @@ function billRefusalKey(error: Err): string | undefined {
       return 'bills.error.needsBillDate';
     case 'invalid_payment_reference':
       return 'bills.error.invalidPaymentReference';
+    case 'vat_outside_duty':
+      return 'bills.error.vatOutsideDuty';
     case 'archived_tax_code':
       return 'bills.error.archivedTaxCode';
     case 'vat_build_failed':

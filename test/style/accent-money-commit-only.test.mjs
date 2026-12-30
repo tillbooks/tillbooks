@@ -65,7 +65,7 @@ export const PROVEN_POSTING_VERBS = [
   {
     verb: 'issue_invoice',
     why: 'the A10 onIssue delegate posts the balanced VAT entry when the invoice issues',
-    hops: [{ at: 'src/core/sales/invoice.ts:468', fn: 'buildInvoicePosting', calls: 'postEntry' }],
+    hops: [{ at: 'src/core/sales/invoice.ts:476', fn: 'buildInvoicePosting', calls: 'postEntry' }],
   },
   {
     verb: 'issue_credit_note',

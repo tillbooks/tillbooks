@@ -27,6 +27,7 @@ import type { SoStatus } from './salesOrderEnums.js';
 import { getSetting } from '../settings/index.js';
 import { normalRateBpOn } from '../vat/rateEras.js';
 import { NORMAL_RATE_BP } from '../vat/enums.js';
+import { bearsNoVat, neverLiableUntil } from '../vat/saldoGenerations.js';
 import type { SoLineRow } from './salesOrders.js';
 import { bookToday } from '../time/day.js';
 
@@ -48,6 +49,17 @@ export const SHIPPING_VAT_SPLIT_SETTING = 'sales_orders.shipping_vat_split';
 export function shippingVatSplit(ctx: WorkspaceContext): 'order_goods_ratio' | 'normal_rate' {
   return getSetting<string>(ctx, SHIPPING_VAT_SPLIT_SETTING) === 'normal_rate' ? 'normal_rate' : 'order_goods_ratio';
 }
+
+/**
+ * Is the whole supply made while the company bears no VAT, so that a line without a code is right and no departure from its order? A service
+ * period counts to its last day. Without a stated day only where the company never was liable: one that has left the VAT is asked, never guessed.
+ */
+function supplyWithoutVat(ctx: WorkspaceContext, statedDay: string | null, periodEnd: string | null): boolean {
+  return statedDay === null ? neverLiableUntil(ctx, bookToday(ctx)) : bearsNoVat(ctx, statedDay.slice(0, 10), periodEnd?.slice(0, 10) ?? null);
+}
+
+/** Whether a line shows no VAT: an empty code (the Studio's «Keine MWST») or `none`. */
+const isUncoded = (code: string | null): boolean => (code ?? '') === '' || code === 'none';
 
 /** The workspace's active output code at the normal rate on `day` (`UST81` today), else null. §H-TENANT. */
 export function normalRateCode(ctx: WorkspaceContext, day: string): string | null {
@@ -323,6 +335,21 @@ function liveChargeByCode(ctx: WorkspaceContext, soLineId: string, excludeDocume
   return new Map(rows.filter((r) => r.qty !== 0 || r.amount !== 0).map((r) => [r.code, { qty: r.qty, amount: r.amount }]));
 }
 
+/**
+ * Was a charge billed in full by other invoices, and what of it carries no code rightly, for days without duty? Then nothing of it is left to
+ * bill, and the codes its parts lost are no departure. A charge billed only in part this way stays a deviation: the plan counts per code and
+ * would leave its rest out. False for a book whose company is always liable. §H-TENANT.
+ */
+function billedInFullWithoutVat(ctx: WorkspaceContext, charge: SoLineRow, excludeDocumentId: string): boolean {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT dl.tax_code AS code, COALESCE(dl.supply_date, d.supply_date, d.issue_date) AS day, dl.supply_period_end AS until, l.qty AS qty ${LIVE} AND l.invoice_id <> ?`,
+    )
+    .all(ctx.workspaceId, charge.id, excludeDocumentId) as { code: string | null; day: string | null; until: string | null; qty: number }[];
+  if (rows.reduce((n, r) => n + r.qty, 0) !== billableCeiling(invoicingPolicy(ctx), charge)) return false;
+  return rows.every((r) => !isUncoded(r.code) || supplyWithoutVat(ctx, r.day, r.until));
+}
+
 /** An order's lines as they stand without one document: each line's committed quantity from the OTHER live documents. */
 function linesWithout(ctx: WorkspaceContext, orderId: string, documentId: string): SoLineRow[] {
   const lines = ctx.store.db
@@ -348,6 +375,10 @@ interface GuardRow {
   delivered_qty: number;
   unit_price_rappen: number;
   so_tax_code: string | null;
+  /** The day of the supply the invoice line, its document, the order line or the order states, in this order; null when none does. */
+  stated_day: string | null;
+  /** The last day of a service period, from the line that states the day. */
+  stated_end: string | null;
 }
 
 /**
@@ -387,17 +418,22 @@ function chargeDeviations(ctx: WorkspaceContext, invoiceId: string, rows: readon
     const { parts: plan, over } = ruleChargePlan(ctx, lines, goodsNow, drafted, invoiceId);
     // D03 §11 re-cut (a): a code live above its allocation is a deviation, never auto-credited.
     for (const o of over) {
+      const charge = byId.get(o.soLineId);
+      if (isUncoded(o.taxCode) && charge !== undefined && billedInFullWithoutVat(ctx, charge, invoiceId)) continue;
       const at = rows.find((r) => r.so_line_id === o.soLineId)?.position ?? rows.find((r) => r.sales_order_id === orderId)?.position ?? 0;
       deviations.push({ position: at, soLineId: o.soLineId, field: 'chargeAllocation', order: o.allocatedQty, invoice: o.liveQty, taxCode: o.taxCode });
     }
+    // Everything this invoice bills of the order was supplied without VAT duty: its charge has no codes to split over, so it is judged whole,
+    // by quantity and amount. A code that shows VAT there is refused by the issue itself (`vat_outside_duty`).
+    const whole = rows.every((r) => r.sales_order_id !== orderId || supplyWithoutVat(ctx, r.stated_day, r.stated_end));
     for (const charge of lines.filter((l) => isChargeLine(l))) {
       const expected = new Map<string, Sum>();
       for (const p of plan.filter((x) => x.line.id === charge.id)) {
-        add(expected, p.taxCode, p.qty, Math.round((p.qty * (p.unitPriceMinor ?? charge.unit_price_rappen)) / 1000), 0);
+        add(expected, whole ? null : p.taxCode, p.qty, Math.round((p.qty * (p.unitPriceMinor ?? charge.unit_price_rappen)) / 1000), 0);
       }
       const parts = rows.filter((r) => r.so_line_id === charge.id);
       const drafted = new Map<string, Sum>();
-      for (const r of parts) add(drafted, r.tax_code, r.quantity_milli, r.line_total_minor, r.position);
+      for (const r of parts) add(drafted, whole ? null : r.tax_code, r.quantity_milli, r.line_total_minor, r.position);
       const before = deviations.length;
       const firstPosition = parts[0]?.position ?? 0;
       const codeOf = (k: string) => (k === '' ? null : k);
@@ -667,10 +703,14 @@ export function orderIssueGuard(ctx: WorkspaceContext, invoiceId: string, overri
   const rows = ctx.store.db
     .prepare(
       `SELECT l.so_line_id, dl.id AS invoice_line_id, dl.position, dl.quantity_milli, dl.unit_price_minor, dl.line_total_minor, dl.tax_code, dl.item_id,
-              sl.item_id AS so_item_id, sl.sales_order_id, sl.qty AS so_qty, sl.delivered_qty, sl.unit_price_rappen, sl.tax_code AS so_tax_code, sl.ancillary AS so_ancillary
+              sl.item_id AS so_item_id, sl.sales_order_id, sl.qty AS so_qty, sl.delivered_qty, sl.unit_price_rappen, sl.tax_code AS so_tax_code, sl.ancillary AS so_ancillary,
+              COALESCE(dl.supply_date, d.supply_date, sl.supply_date, so.supply_date) AS stated_day,
+              COALESCE(dl.supply_period_end, CASE WHEN dl.supply_date IS NULL AND d.supply_date IS NULL THEN sl.supply_period_end END) AS stated_end
          FROM so_line_invoice l
          JOIN document_line dl ON dl.workspace_id = l.workspace_id AND dl.id = l.invoice_line_id
+         JOIN document d ON d.workspace_id = dl.workspace_id AND d.id = dl.document_id
          JOIN so_line sl ON sl.workspace_id = l.workspace_id AND sl.id = l.so_line_id
+         JOIN sales_order so ON so.workspace_id = sl.workspace_id AND so.id = sl.sales_order_id
         WHERE l.workspace_id = ? AND l.invoice_id = ? AND l.qty > 0
         ORDER BY dl.position`,
     )
@@ -706,7 +746,7 @@ export function orderIssueGuard(ctx: WorkspaceContext, invoiceId: string, overri
     if (r.unit_price_minor !== r.unit_price_rappen) {
       deviations.push({ position: r.position, soLineId: r.so_line_id, field: 'unitPriceMinor', order: r.unit_price_rappen, invoice: r.unit_price_minor });
     }
-    if ((r.tax_code ?? null) !== (r.so_tax_code ?? null)) {
+    if ((r.tax_code ?? null) !== (r.so_tax_code ?? null) && !(isUncoded(r.tax_code) && supplyWithoutVat(ctx, r.stated_day, r.stated_end))) {
       deviations.push({ position: r.position, soLineId: r.so_line_id, field: 'taxCode', order: r.so_tax_code, invoice: r.tax_code });
     }
   }

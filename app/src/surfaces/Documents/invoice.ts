@@ -457,6 +457,8 @@ export const INVOICE_ERROR_KEYS: Record<string, string> = {
   // F3 (critic round 4, D164): a historic-rate code on a line with no Leistungsdatum. The engine names
   // the position; the sentence names the fix (the Datum, or the line's own date).
   needs_supply_date: 'invoice.error.needsSupplyDate',
+  // No VAT on a supply of a day the company is not liable for (MWSTG Art. 27): the first position, its code and the day.
+  vat_outside_duty: 'invoice.error.vatOutsideDuty',
   // The two §H-FX refusals a currency choice can produce at issue time, and the SIX v2.4 cutover the
   // QR path produces. All three used to fall through to "the document could not be updated", which
   // told an operator holding a EUR invoice precisely nothing.

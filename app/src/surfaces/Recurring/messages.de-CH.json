@@ -124,6 +124,7 @@
       "lineTaxCode": "Diese Position braucht einen MWST-Code, auch eine Leistung ohne Steuer (zum Beispiel ein Export).",
       "as_of_in_future": "Ein Datum in der Zukunft kann nicht ausgeführt werden.",
       "period_locked": "Die Zielperiode ist gesperrt. Der Entwurf bleibt erhalten und wird nach dem Entsperren ausgestellt.",
+      "vat_outside_duty": "Der Entwurf zeigt MWST für einen Tag, an dem die Firma nicht MWST-pflichtig ist. Öffne ihn, wähle «Keine MWST» und stelle ihn aus. Ist die Firma auch heute nicht pflichtig, ändere den Code auch in der Serie.",
       "illegal_transition": "Der Beleg dieser Periode ist in einem anderen Zustand, als die Serie erwartet. Öffne ihn über die Historie.",
       "effectiveFrom": "Das Datum liegt vor der nächsten Rechnung.",
       "pendingChange": "Es wartet schon eine geplante Änderung. Warte sie ab oder ziehe sie zurück.",

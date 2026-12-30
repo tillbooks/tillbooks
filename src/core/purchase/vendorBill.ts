@@ -66,6 +66,7 @@ import { linkReceiptPointer, refuseReceiptLink } from '../files/files.js';
 import { settleBillMatches } from '../procurement/threeWayMatch.js';
 import { followItemCostOnBillPost } from './itemCostFollow.js';
 import { vatRegisteredOn } from '../vat/needsTaxCode.js';
+import { refuseVatOutsideDuty } from '../vat/outsideDuty.js';
 import { getSetting } from '../settings/settings.js';
 import { isValidQrrReference, isValidScorReference } from '../payments/reference.js';
 import { isAllZeroQrrReference } from '../sales/qrbill.js';
@@ -966,6 +967,9 @@ function postBillRow(ctx: WorkspaceContext, bill: VendorBillRow): Result {
   const supplyDate = bill.supply_date ?? bill.bill_date;
   // A45: a bill with lines is priced from its stored lines, each through the checks a head-only bill passes.
   const stored = storedLines(ctx, bill.id);
+  // No bill deducts VAT for a supply of a day on which the company bears none (MWSTG Art. 28 Abs. 1): refused before anything is written.
+  const undue = refuseVatOutsideDuty(ctx, stored.length > 0 ? stored.map((l, i) => ({ position: i + 1, taxCode: l.tax_code, day: supplyDate })) : [{ position: 1, taxCode: bill.tax_code, day: supplyDate }], { vendorBillId: bill.id, field: 'taxCode' }, 'purchase');
+  if (undue !== null) return undue;
   const lined = stored.length > 0 ? linesFigures(ctx, linesAsInput(stored), bill.amount_is_gross === 1, supplyDate, payable.id) : null;
   if (lined !== null && 'ok' in lined) return lined;
   if (lined === null) {
@@ -1299,6 +1303,9 @@ export function prevalidateRecordExpense(ctx: WorkspaceContext, input: CreateVen
   }
   const prepared = prepare(ctx, input);
   if ('ok' in prepared) return prepared;
+  const taxed = prepared.priced === undefined ? [prepared.taxCode] : prepared.priced.map((l) => l.taxCode);
+  const undue = refuseVatOutsideDuty(ctx, taxed.map((taxCode, i) => ({ position: i + 1, taxCode: taxCode ?? null, day: prepared.supplyDate })), { field: 'taxCode' }, 'purchase');
+  if (undue !== null) return undue;
   // The rate `postBillRow` will use: the caller's for a foreign bill (`insertDraft` stores it), else the store's.
   const explicitRate = foreignRate(ctx, prepared.currency, input.fxRate);
   const resolution = resolveFxRate(ctx, { currency: prepared.currency, date: prepared.billDate, ...(explicitRate !== null ? { explicitRate } : {}) });

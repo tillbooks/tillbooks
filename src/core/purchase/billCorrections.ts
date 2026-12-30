@@ -31,6 +31,7 @@ import { requireString, optionalDate, optionalText } from '../ledger/inputGuards
 import { postEntry, statesConversionBasis } from '../ledger/postEntry.js';
 import type { LineInput } from '../ledger/postEntry.js';
 import { buildVatLines, computeLineTax } from '../vat/applyVat.js';
+import { refuseVatOutsideDuty } from '../vat/outsideDuty.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
 import { readVendorBillRow, vendorBillEcho } from './reads.js';
@@ -452,6 +453,8 @@ export function correctVendorBillVat(ctx: WorkspaceContext, input: CorrectVendor
     if (!isVendorBillTaxKind(resolved.kind as string)) {
       return err('needs_input_tax_code', { taxCode: priced, kind: resolved.kind, hint: 'a vendor bill takes an input-side code (Vorsteuer, Bezugsteuer, Einfuhrsteuer) or none' });
     }
+    const undue = refuseVatOutsideDuty(ctx, [{ position: 1, taxCode: priced, day: supplyDate }], { vendorBillId: bill.id }, 'purchase');
+    if (undue !== null) return undue;
   }
 
   // The new legs on the SAME gross the supplier asked for, on the bill's current expense account.

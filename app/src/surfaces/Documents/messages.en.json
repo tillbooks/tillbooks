@@ -382,6 +382,7 @@
       "notAvailable": "A draft has no number yet, so it has neither a reference nor a PDF.",
       "sendFailed": "Sending did not work. The invoice stays issued, so you can try again.",
       "notAnInvoice": "This document is not an invoice.",
+      "vatOutsideDuty": "Position {number} carries the VAT code {code}, but on {day} the company is not liable for VAT. Choose “No VAT” on every position supplied on a day without VAT duty, and set the supply date. If a service period runs past the day of the change, split the position at that day. If the company is not liable today either, take the code off the article too.",
       "needsSupplyDate": "Position {number} with {code} needs a supply date. Set the date to the day of the supply, or give the position its own supply date."
     }
   },

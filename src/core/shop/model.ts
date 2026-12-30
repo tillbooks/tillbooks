@@ -16,6 +16,7 @@ import type { WorkspaceContext } from '../context.js';
 import { getItem, itemPriceOn, priceListPriceAt } from '../sales/index.js';
 import { computeLineTax } from '../vat/index.js';
 import { vatRatesOn } from '../vat/rateEras.js';
+import { bearsNoVat } from '../vat/saldoGenerations.js';
 import type { ShopLanguage, ShopMediaRole, ShopVatClass } from './enums.js';
 import type { PriceSource } from './settings.js';
 import { readShopItemRow, readShopMedia, readShopTexts } from './store.js';
@@ -148,7 +149,12 @@ function netPriceOf(ctx: WorkspaceContext, itemId: string, day: string, source: 
 export function variantSourceOf(ctx: WorkspaceContext, item: CoreItem, day: string, source: PriceSource): VariantSource {
   const net = netPriceOf(ctx, item.id, day, source);
   if ('reason' in net) return { ok: false, itemId: item.id, reason: net.reason };
-  const taxed = computeLineTax(ctx, { amountMinor: net.netMinor, amountIsGross: false, taxCode: item.defaultTaxCode, supplyDate: day });
+  // What is sold on a day without VAT duty bears none, whatever code the article carries (MWSTG Art. 27 Abs. 1).
+  const priced = (code: string | null) => computeLineTax(ctx, { amountMinor: net.netMinor, amountIsGross: false, taxCode: code, supplyDate: day });
+  const plain = priced(item.defaultTaxCode);
+  const free = plain.ok && plain.rateBp !== 0 && bearsNoVat(ctx, day);
+  const taxCode = free ? 'none' : item.defaultTaxCode;
+  const taxed = free ? priced(taxCode) : plain;
   if (!taxed.ok) return { ok: false, itemId: item.id, reason: taxed.error };
   const t = taxed as unknown as { netMinor: number; grossMinor: number; rateBp: number; kind: string };
   return {
@@ -159,7 +165,7 @@ export function variantSourceOf(ctx: WorkspaceContext, item: CoreItem, day: stri
     netMinor: t.netMinor,
     grossMinor: t.grossMinor,
     currency: net.currency,
-    taxCode: item.defaultTaxCode,
+    taxCode,
     rateBp: t.rateBp,
     vatClass: vatClassOf(t.rateBp, day),
   };

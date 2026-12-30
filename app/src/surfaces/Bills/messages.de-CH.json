@@ -186,6 +186,7 @@
       "invalidAmount": "Gib einen Betrag über 0 ein.",
       "invalidAmountIs": "Wähl, ob der Betrag brutto oder netto ist.",
       "invalidTaxCode": "Dieser MWST-Code ist ungültig. Wähl einen aus der Liste.",
+      "vatOutsideDuty": "An diesem Tag ist die Firma nicht MWST-pflichtig, sie zieht also keine MWST ab. Wähle «Keine MWST» und gib den Betrag mit MWST ein. War die Leistung an einem anderen Tag, setze das Leistungsdatum. Ist die Firma auch heute nicht pflichtig, nimm den Code auch beim Artikel weg.",
       "archivedTaxCode": "Dieser MWST-Code ist archiviert. Wähl einen anderen.",
       "vatBuildFailed": "TILL konnte die MWST für diesen Code nicht berechnen. Prüf den MWST-Code.",
       "postingCheckFailed": "Die Buchung ging in der Prüfung nicht auf, darum hat TILL nichts gebucht.",

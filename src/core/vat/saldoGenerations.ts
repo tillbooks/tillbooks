@@ -223,6 +223,29 @@ export function methodOn(ctx: WorkspaceContext, day: string): MethodEra {
 }
 
 /**
+ * Has somebody said that the company is NOT liable for VAT on `day`, and was it not liable before? The method `none` was recorded: as the
+ * workspace's own answer (`vat_method`, NULL while nobody has answered), or by a change that names the day a method starts. A book that says
+ * nothing answers false: whether its company is registered is a question for a person, never a guess. The method decides, not the flag.
+ */
+export function neverLiableUntil(ctx: WorkspaceContext, day: string): boolean {
+  if (methodOn(ctx, day).method !== 'none') return false;
+  const taxed = methodsGoverning(ctx, OPEN_FROM_THE_START, '9999-12-31').filter((era) => era.method !== 'none');
+  if (taxed.length > 0) return taxed.every((era) => era.validFrom > day);
+  const ws = ctx.store.db.prepare('SELECT vat_method FROM workspace WHERE id = ?').get(ctx.workspaceId) as { vat_method: string | null } | undefined;
+  return ws?.vat_method === 'none';
+}
+
+/**
+ * Does the company show and deduct no VAT on `day` (MWSTG Art. 27 Abs. 1, Art. 28 Abs. 1)? It never had a duty, or it has it at another time.
+ * With `through` (a service period's last day): on no day up to it either.
+ */
+export function bearsNoVat(ctx: WorkspaceContext, day: string, through: string | null = null): boolean {
+  if (methodOn(ctx, day).method !== 'none') return false;
+  if (through !== null && through > day && methodsGoverning(ctx, day, through).some((era) => era.method !== 'none')) return false;
+  return neverLiableUntil(ctx, day) || methodsGoverning(ctx, OPEN_FROM_THE_START, '9999-12-31').some((era) => era.method !== 'none');
+}
+
+/**
  * Close the current method at `validFrom - 1` and let the workspace row carry the new one.
  *
  * Called by `configureVat` when a caller states a `methodChange`. Writing the CLOSED era before the

@@ -124,6 +124,7 @@
       "lineTaxCode": "This line needs a VAT code, also for a supply without tax (an export, for example).",
       "as_of_in_future": "A date in the future cannot be run.",
       "period_locked": "The target period is locked. The draft is kept and will be issued once the period is unlocked.",
+      "vat_outside_duty": "The draft shows VAT for a day on which the company is not liable for VAT. Open it, choose “No VAT” and issue it. If the company is not liable today either, change the code in the recurring invoice too.",
       "illegal_transition": "This period's document is in a different state than the schedule expects. Open it from the history.",
       "effectiveFrom": "The date is before the next invoice.",
       "pendingChange": "A planned change is already waiting. Let it apply or withdraw it.",

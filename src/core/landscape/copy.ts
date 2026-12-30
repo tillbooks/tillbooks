@@ -19,7 +19,7 @@
  *
  * BUILD-THEN-SWAP (finding #5, matrix E2a): the whole copy is assembled in a `<target>.building` file
  * and the target is only replaced on success, so a failed copy leaves the prior target intact and
- * selectable. The source is NEVER mutated: it is byte-copied to a scratch file first, so the snapshot`s
+ * selectable. The source is NEVER mutated: it is copied to a scratch file first (`copyBook`), so the snapshot`s
  * bookkeeping writes land in the throwaway, never in `main`.
  *
  * P8 (finding, section 6): an unconfirmed call returns the exact plan (source, target, scope,
@@ -27,7 +27,7 @@
  */
 
 import Database from 'better-sqlite3';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 import { ok, err, type Result } from '../result.js';
@@ -125,12 +125,28 @@ function rawSchemaGeneration(dbPath: string): number {
   }
 }
 
-/** Byte-copy a db file and its WAL/SHM sidecars (best effort on the sidecars). */
-function copyDbFiles(src: string, dest: string): void {
-  mkdirSync(join(dest, '..'), { recursive: true });
-  copyFileSync(src, dest);
-  for (const suffix of ['-wal', '-shm']) {
-    if (existsSync(src + suffix)) copyFileSync(src + suffix, dest + suffix);
+/**
+ * Copy the book at `src` into the NEW file `dest`, through SQLite and never as a plain file.
+ *
+ * WHY NOT `copyFileSync`. This process usually has the book open (`till up` copying its own books). POSIX drops every
+ * lock a process holds on a file as soon as it closes ANY descriptor of that file, so a plain copy of the book or its
+ * `-shm` silently takes SQLite's locks away. The next program that opens and closes the same book then believes it is
+ * the last one and removes the `-wal` this process still writes to: what is booked afterwards is seen by nobody else,
+ * and is gone if this process is killed. It also read three files one after the other while another program may write.
+ *
+ * `VACUUM INTO` on a read-only connection reads ONE committed state, `-wal` included, takes no write lock and never
+ * opens the book outside SQLite. The new file has no sidecars and keeps `user_version`. Sorts stay in memory, so no temp
+ * file carries a page of the books (D253). The file is made first, with the rights of the book it copies.
+ */
+function copyBook(src: string, dest: string): void {
+  mkdirSync(dirname(dest), { recursive: true });
+  const from = new Database(src, { readonly: true, fileMustExist: true });
+  try {
+    writeFileSync(dest, '', { flag: 'wx', mode: (statSync(src).mode & 0o777) | 0o600 });
+    from.pragma('temp_store = MEMORY');
+    from.prepare('VACUUM INTO ?').run(dest);
+  } finally {
+    from.close();
   }
 }
 
@@ -518,7 +534,7 @@ function olderThan(path: string, ms: number): boolean {
 
 /**
  * D253 rebuild (D259, paper critic M7): A CRASHED COPY LEAVES NOTHING OF THE BOOKS BEHIND for long. A copy that is killed never
- * runs its `finally`, so its scratch directory (`.copy-*`: the byte copy of the source and the backup bundles) and the
+ * runs its `finally`, so its scratch directory (`.copy-*`: the copy of the source and the backup bundles) and the
  * target's `.building` / `.vacuum` files (the data before or during masking) would stay. Before every copy, a scratch
  * directory whose owner process is dead, or that is older than six hours, is removed, and so is a build file beside
  * any environment's ledger that is older than six hours. Best effort: a sweep never fails a copy.
@@ -592,8 +608,8 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
   try {
     mkdirSync(bundleDir, { recursive: true });
 
-    // PHASE 1 snapshot: byte-copy the source (never mutate it), open a throwaway store over the copy.
-    copyDbFiles(srcEnv.db_path, srcCopyPath);
+    // PHASE 1 snapshot: copy the source (never mutate it), open a throwaway store over the copy.
+    copyBook(srcEnv.db_path, srcCopyPath);
     srcStore = new SqliteStore({ location: srcCopyPath, beforeUpgrade: upgradeOfThrowawayCopy });
     // D253 rebuild: no temp file on disk carries a page of the real books (sorts, temp b-trees stay in memory).
     srcStore.db.pragma('temp_store = MEMORY');
@@ -620,14 +636,14 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     }
 
     // PHASE 2 restore: prepare the building file. A mandate copy preserves the existing target`s other
-    // workspaces (byte-copy the target first); an instance copy builds a fresh target from scratch. The
+    // workspaces (copy the target first); an instance copy builds a fresh target from scratch. The
     // data-root directory may not exist yet (env_create policy=copy provisions a brand-new env), so make it.
     mkdirSync(join(building, '..'), { recursive: true });
     removeDbFiles(building);
     if (opts.scope.kind === 'mandate' && ledgerFilePresent(tgtEnv.db_path)) {
-      copyDbFiles(tgtEnv.db_path, building);
+      copyBook(tgtEnv.db_path, building);
     }
-    // A mandate copy builds on a byte copy of the TARGET's book and swaps it in. When that book was
+    // A mandate copy builds on a copy of the TARGET's book and swaps it in. When that book was
     // written by an older TILL, opening the build file upgrades it, so the swap below is the target's
     // upgrade. Here the open only notes the generation; the copy of the target's book is taken right
     // before the swap replaces it (`beforeReplace`), so a copy that fails for another reason leaves no
@@ -684,7 +700,7 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     let idx = 0;
     let portalLinksAwaitingHandover = 0;
     for (const ws of sources) {
-      // K1: the key is the same on EVERY copy (`env-copy-cb-<idx>`), and the snapshot is a byte copy of
+      // K1: the key is the same on EVERY copy (`env-copy-cb-<idx>`), and the snapshot is a whole copy of
       // the source book, idempotency table included, so a `create_backup` made first on the source under
       // that key (an old snapshot) used to be replayed here and restored as the copy. The backup runs in
       // this composite's own idempotency scope, which no source book can hold a record in.

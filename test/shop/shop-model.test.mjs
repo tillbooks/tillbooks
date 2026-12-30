@@ -33,6 +33,27 @@ test('a reduced-rate item: net from price_resolve, gross from A05, class reduced
   assert.equal(item.handle, 'hausmischung-kaffee-500-g');
 });
 
+test('a company without VAT sends its net price and no taxable article; the liable one and the one that said nothing keep theirs', () => {
+  const NONE = { method: 'none', timing: 'soll', registered: false };
+  const EFF = { method: 'effektiv', timing: 'soll', registered: true };
+  const sent = (setUp, day = DAY) => {
+    const w = world();
+    for (const input of setUp) assert.equal(w.call('vat_configure', { ...input, idempotencyKey: `v${JSON.stringify(input).length}` }).ok, true);
+    return [w.coffeeId, w.mugId].map((id) => {
+      const item = toShopItem(readShopSource(w.ctx(), id, day, opts));
+      const v = pushFields(item, 'gross', 'archived').variants[0];
+      return [v.priceMinor, v.taxable, item.variants[0].rateBp, item.vatClass];
+    });
+  };
+  const VAT = [[1500, true, 260, 'reduced'], [2000, true, 810, 'normal']];
+  const NOTHING = [[1462, false, 0, 'zero'], [1850, false, 0, 'zero']];
+  assert.deepEqual(sent([]), VAT);
+  assert.deepEqual(sent([EFF]), VAT);
+  assert.deepEqual(sent([NONE]), NOTHING);
+  const left = [EFF, { ...NONE, methodChange: { validFrom: '2027-01-01' } }];
+  assert.deepEqual([sent(left, '2026-12-31'), sent(left, '2027-01-01')], [VAT, NOTHING]);
+});
+
 test('variant items become the product\'s variants; an archived item is not priced', () => {
   const w = world();
   const parent = w.call('create_item', { name: 'Becher', defaultUnitPriceMinor: 1000, defaultTaxCode: 'UST81', idempotencyKey: 'p' }).item.id;

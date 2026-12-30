@@ -8,7 +8,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
-import { useT, formatMoney } from '../../i18n';
+import { useT, formatDate, formatMoney } from '../../i18n';
 import type { Err } from '../../lib/client';
 import { Modal } from '../../components/Modal';
 import { refusalText } from '../../components/states';
@@ -123,6 +123,7 @@ function IssueError({ error }: { error: Err }) {
             // F3 (critic round 4): needs_supply_date names the position and its code.
             number: String(error.position ?? ''),
             code: String(error.taxCode ?? ''),
+            day: typeof error.day === 'string' ? formatDate(error.day) : '',
           })}
         </p>
         {to !== null && <Link className="link-inline" to={to}>{t(linkKey)}</Link>}

@@ -1,7 +1,7 @@
 {
   "$comment": "Generated from the MCP server's own tool definitions. Do not edit. Field guide: site-docs/mcp/tools-json.mdx.",
   "name": "tillbooks",
-  "version": "1.0.0-beta.11.1",
+  "version": "1.0.0-beta.11.2",
   "mcp": {
     "protocolVersions": [
       "2025-11-25",

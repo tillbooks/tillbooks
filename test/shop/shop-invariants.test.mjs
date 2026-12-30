@@ -45,6 +45,7 @@ const ALLOWED_IMPORTS = {
   'src/core/store/sqlite-store.js': ['SqliteStore'],
   'src/core/vat/index.js': ['computeLineTax'],
   'src/core/vat/rateEras.js': ['vatRatesOn'],
+  'src/core/vat/saldoGenerations.js': ['bearsNoVat'],
   'src/api/registry.js': ['ActionDef', 'ActionInput', 'JsonSchema'],
   'src/api/actionKind.js': ['ActionKind'],
   'node:crypto': ['createHash', 'randomBytes'],

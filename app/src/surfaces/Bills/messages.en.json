@@ -186,6 +186,7 @@
       "invalidAmount": "Enter an amount above 0.",
       "invalidAmountIs": "Choose whether the amount is gross or net.",
       "invalidTaxCode": "This VAT code is not valid. Pick one from the list.",
+      "vatOutsideDuty": "On this day the company is not liable for VAT, so it deducts none. Choose “No MWST” and enter the amount including VAT. If the supply was on another day, set the supply date. If the company is not liable today either, take the code off the article too.",
       "archivedTaxCode": "This VAT code is archived. Pick another.",
       "vatBuildFailed": "TILL could not compute the VAT for this code. Check the VAT code.",
       "postingCheckFailed": "The posting did not balance in the check, so TILL booked nothing.",
