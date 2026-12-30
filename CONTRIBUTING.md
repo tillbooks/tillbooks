@@ -64,6 +64,15 @@ repo, and we will not take the change.
 
 ## Sending a change
 
+**A repair** can come straight away: open a pull request. If the error is new, say in it how to
+reproduce it, with invented figures.
+
+**A feature** starts with a request, not with code. Open
+[Suggest a feature](https://github.com/tillbooks/tillbooks/issues/new?template=feature_request.yml), say
+that you would like to build it, and wait for our yes. That way nobody builds something we cannot
+take. A feature is a setting, and it is off until somebody turns it on: nothing changes for the
+people who already use TILL, and everyone can use what you built.
+
 `develop` is the integration branch. Fork the repo, work on a short-lived branch, and open a pull
 request into `develop`.
 
@@ -104,7 +113,8 @@ rejects, and money-path changes always get a second look.
 
 ## Reporting bugs and security issues
 
-Bugs: open an issue with reproduction steps. A clear report with steps beats a patch with none.
+Errors: open [Report an error](https://github.com/tillbooks/tillbooks/issues/new?template=bug_report.yml).
+A clear report with steps beats a patch with none.
 
 Security: do **not** open a public issue. See [SECURITY.md](SECURITY.md) and mail
 security@tillbooks.ch.

@@ -1,53 +1,60 @@
-name: Feature request
-description: Suggest an idea for TILL.
+name: Suggest a feature
+description: Tell us what TILL should be able to do. Free, and only the first question is required. Auf Deutsch gibt es «Funktion vorschlagen».
 title: "[feature] "
 labels: [enhancement, needs-triage]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Please leave out customer data, amounts from your books and names of people.
+
+        A suggestion is free. We can't give you a date: we build what helps most companies first. What we build is there for everyone who uses TILL.
+
+        Does your company need something of its own? Write to [hello@tillbooks.ch](mailto:hello@tillbooks.ch). We work out what you need, then you get an offer.
+  # The Studio's "Send feedback" fills the field `problem` by its id (src/core/support/report.ts), in published versions too: keep the id.
   - type: textarea
     id: problem
     attributes:
-      label: The problem
-      description: What are you trying to do that TILL does not support today?
+      label: What would you like to do in TILL?
+      description: Describe the task in your own words. One example says more than a long list.
+      placeholder: I invoice the same service to 40 customers every month. I would like to create all the invoices in one go.
     validations:
       required: true
   - type: textarea
-    id: solution
+    id: today
     attributes:
-      label: Proposed solution
-      description: >-
-        What you would like to see. TILL ships every capability on both faces (an
-        MCP verb and its REST twin), so a new write capability has to land on both.
-        Corrections to posted entries are reversing entries, never destructive
-        edits, so anything that mutates the ledger has to respect that.
-    validations:
-      required: true
-  - type: textarea
-    id: alternatives
-    attributes:
-      label: Alternatives considered
-      description: Other approaches you thought about.
-    validations:
-      required: false
-  - type: textarea
-    id: context
-    attributes:
-      label: Additional context
-      description: Anything else, links, or examples. If it is Swiss-statutory, cite the rule.
+      label: How do you do it today?
+      description: In TILL, in another program, in a spreadsheet or on paper.
     validations:
       required: false
   - type: textarea
     id: configurable
     attributes:
-      label: Should this be configurable?
-      description: >-
-        TILL makes behaviour choices user settings with a sensible default. If
-        people would reasonably want this to work differently, say how.
+      label: Would other companies want it to work differently?
+      description: If so, tell us how. We can then make it a setting, and each company chooses.
+    validations:
+      required: false
+  - type: dropdown
+    id: importance
+    attributes:
+      label: How much does it matter to you?
+      options:
+        - I can't use TILL without it
+        - It costs me time every week
+        - It would be nice to have
     validations:
       required: false
   - type: checkboxes
+    id: help
+    attributes:
+      label: Can you help?
+      options:
+        - label: I can try a first version and say if it fits.
+        - label: I could write the code, or my developer could. We agree on the way here first.
+  - type: checkboxes
     id: checks
     attributes:
-      label: Before submitting
+      label: Before you send it
       options:
-        - label: My request keeps posted entries append-only (corrections are reversing entries)
+        - label: My text holds no customer data, no amounts from my books and no names of people.
           required: true

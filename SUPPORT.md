@@ -39,17 +39,19 @@ Agents can do all of this too, over MCP: `prepare_feedback` writes the report an
 mailto link. An agent can switch error recording on with `set_diagnostics`, and it should only do that
 when you ask it to. You see the setting in that panel and can turn it off there at any time.
 
-**In public**, questions and ideas go to
-[GitHub Discussions](https://github.com/tillbooks/tillbooks/discussions), bugs to
-[GitHub Issues](https://github.com/tillbooks/tillbooks/issues). Leave out anything from your books:
+**In public**, questions go to
+[GitHub Discussions](https://github.com/tillbooks/tillbooks/discussions), bugs and feature requests to
+[GitHub Issues](https://github.com/tillbooks/tillbooks/issues/new/choose). Leave out anything from your books:
 amounts, names, IBANs and account numbers do not belong in a public post.
 
 - **Question** (Discussions, Q&A): ask. If the docs did not answer it, that is a documentation bug
   and we want to know.
-- **Idea or feature request** (Discussions, Ideas): tell us the problem, not the solution you have
-  in mind. The problem survives longer.
-- **Bug** (Issues): tell us what you did, what you expected, and what happened. Steps to reproduce
-  are worth more than a description of the symptom.
+- **Feature request** (Issues, "Suggest a feature" or "Funktion vorschlagen"): tell us what you want
+  to do. It is free and has no fixed date: we build what helps most companies first.
+- **Error** (Issues, "Report an error" or "Fehler melden"): tell us what went wrong and what you did
+  just before. The steps are worth more than a description of the symptom.
+- **Code**: a repair can come as a pull request straight away. For a feature, open a request first.
+  See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 No GitHub account? Mail **hello@tillbooks.ch**: it is an equal path, not a fallback.
 

@@ -1,0 +1,60 @@
+name: Funktion vorschlagen
+description: Sag uns, was TILL können soll. Kostenlos, nur die erste Frage ist Pflicht. In English, use "Suggest a feature".
+title: "[Wunsch] "
+labels: [enhancement, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Diese Seite ist öffentlich.** Bitte schreib keine Kundendaten, keine Beträge aus deiner Buchhaltung und keine Namen von Personen hinein.
+
+        Ein Vorschlag kostet nichts. Ein Datum können wir nicht versprechen: Wir bauen zuerst, was den meisten Firmen hilft. Was wir bauen, steht allen offen, die TILL nutzen.
+
+        Braucht deine Firma etwas Eigenes? Schreib an [hello@tillbooks.ch](mailto:hello@tillbooks.ch). Wir klären, was du brauchst, dann bekommst du eine Offerte.
+  # Same fields and ids as feature_request.yml: change both together.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Was möchtest du in TILL tun?
+      description: Beschreib die Aufgabe in deinen Worten. Ein Beispiel sagt mehr als eine lange Liste.
+      placeholder: Ich verrechne 40 Kunden jeden Monat dieselbe Leistung. Ich möchte alle Rechnungen auf einmal erstellen.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: Wie machst du es heute?
+      description: In TILL, in einem anderen Programm, in einer Tabelle oder auf Papier.
+    validations:
+      required: false
+  - type: textarea
+    id: configurable
+    attributes:
+      label: Möchten es andere Firmen vielleicht anders?
+      description: Falls ja, schreib uns wie. Dann können wir eine Einstellung daraus machen, und jede Firma wählt selbst.
+    validations:
+      required: false
+  - type: dropdown
+    id: importance
+    attributes:
+      label: Wie wichtig ist es dir?
+      options:
+        - Ohne das kann ich TILL nicht nutzen
+        - Es kostet mich jede Woche Zeit
+        - Es wäre schön
+    validations:
+      required: false
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Kannst du mithelfen?
+      options:
+        - label: Ich kann eine erste Version ausprobieren und sagen, ob sie passt.
+        - label: Ich oder mein Entwickler könnte den Code schreiben. Den Weg klären wir zuerst hier.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Vor dem Absenden
+      options:
+        - label: Mein Text enthält keine Kundendaten, keine Beträge aus meiner Buchhaltung und keine Namen von Personen.
+          required: true

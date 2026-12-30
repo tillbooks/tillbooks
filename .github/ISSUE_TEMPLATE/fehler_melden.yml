@@ -1,0 +1,103 @@
+name: Fehler melden
+description: Etwas in TILL stimmt nicht oder geht nicht. In English, use "Report an error".
+title: "[Fehler] "
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Diese Seite ist öffentlich.** Bitte schreib keine Kundendaten, keine Beträge aus deiner Buchhaltung, keine Namen von Personen, keine Passwörter und keine Schlüssel hinein.
+
+        Hast du eine Sicherheitslücke gefunden? Melde sie nicht hier. Schreib an [security@tillbooks.ch](mailto:security@tillbooks.ch).
+  # Same fields and ids as bug_report.yml: change both together.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Was ist falsch gelaufen?
+      placeholder: "Auf der Rechnung steht die alte Adresse, obwohl ich sie beim Kunden geändert habe."
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Was hast du unmittelbar davor gemacht?
+      description: Schritt für Schritt, damit wir es nachmachen können. Nimm erfundene Zahlen.
+      placeholder: |
+        1. Ich habe einen Kunden geöffnet und die Adresse geändert.
+        2. Ich habe eine neue Rechnung erstellt.
+        3. Auf der Rechnung stand die alte Adresse.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Was hätte passieren sollen?
+    validations:
+      required: false
+  - type: dropdown
+    id: impact
+    attributes:
+      label: Wie schlimm ist es?
+      options:
+        - Eine Zahl ist falsch, oder Daten fehlen
+        - Ich kann nicht weiterarbeiten
+        - Ich habe einen Umweg gefunden
+        - Es sieht nur falsch aus
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: TILL-Version
+      description: Tippe `till --version`, oder nimm «Rückmeldung senden» in TILL. Das füllt sie für dich aus.
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Wo ist es passiert?
+      options:
+        - Im Fenster von TILL
+        - Über meinen KI-Agenten (MCP)
+        - In der Kommandozeile
+        - In meinem eigenen Programm (REST)
+    validations:
+      required: false
+  - type: input
+    id: os
+    attributes:
+      label: Dein Computer
+      description: Zum Beispiel macOS 15 oder Windows 11.
+    validations:
+      required: false
+  - type: input
+    id: node
+    attributes:
+      label: Node-Version
+      description: Nur falls du sie kennst.
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Fehlermeldung
+      description: Kopier sie hierher, falls du eine gesehen hast. Nimm Passwörter und Schlüssel vorher heraus.
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Kannst du mithelfen?
+      options:
+        - label: Ich kann die reparierte Version ausprobieren.
+        - label: Ich kann die Reparatur als Pull Request schicken.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Vor dem Absenden
+      options:
+        - label: Mein Text enthält keine Kundendaten, keine Beträge aus meiner Buchhaltung und keine Namen von Personen.
+          required: true
+        - label: Er enthält keine Passwörter und keine Schlüssel.
+          required: true

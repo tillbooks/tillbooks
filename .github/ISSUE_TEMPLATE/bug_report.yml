@@ -1,94 +1,103 @@
-name: Bug report
-description: Something is not working as expected.
+name: Report an error
+description: Something in TILL is wrong or does not work. Auf Deutsch gibt es «Fehler melden».
 title: "[bug] "
 labels: [bug, needs-triage]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to file a bug. Before you paste anything, scrub
-        every token and secret from your logs and output, and never paste the
-        contents of a `.env` file. TILL runs locally and your books live in a
-        SQLite file on your own machine, so most of what you see is safe to share,
-        but credentials are not. Do not attach a ledger that holds real figures.
+        **This page is public.** Please leave out customer data, amounts from your books, names of people, passwords and keys.
+
+        Did you find a security hole? Don't report it here. Write to [security@tillbooks.ch](mailto:security@tillbooks.ch).
+  # "Send feedback" in TILL fills `what-happened`, `version`, `os` and `node` by id (src/core/support/report.ts), in published versions too: keep these ids.
   - type: textarea
     id: what-happened
     attributes:
-      label: What happened
-      description: Describe the bug in a sentence or two.
+      label: What went wrong?
+      placeholder: "The invoice shows the old address, although I changed it on the customer."
     validations:
       required: true
   - type: textarea
     id: repro
     attributes:
-      label: Steps to reproduce
-      description: List the exact steps so a maintainer can follow along. Say whether you drove it through the MCP verb, the REST twin, or the Studio.
+      label: What did you do just before?
+      description: Step by step, so that we can do the same. Use invented figures.
       placeholder: |
-        1. Start the server with ...
-        2. Call the verb ... (or open the ... screen in Studio)
-        3. Observe ...
+        1. I opened a customer and changed the address.
+        2. I created a new invoice.
+        3. The invoice showed the old address.
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Expected behaviour
-      description: What did you expect to happen instead?
+      label: What should have happened?
+    validations:
+      required: false
+  - type: dropdown
+    id: impact
+    attributes:
+      label: How bad is it?
+      options:
+        - A figure is wrong, or data is missing
+        - I can't go on working
+        - I found a way around it
+        - It only looks wrong
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: TILL version
-      description: The `tillbooks` version, or the commit SHA if you run it from git.
+      description: Type `till --version`, or use "Send feedback" in TILL, which fills it in for you.
     validations:
       required: true
   - type: dropdown
     id: surface
     attributes:
-      label: Which surface
+      label: Where did it happen?
       options:
-        - MCP verb
-        - REST twin
-        - Studio (the GUI)
-        - CLI (till)
+        - In the TILL window
+        - Through my AI agent (MCP)
+        - On the command line
+        - In my own program (REST)
     validations:
-      required: true
+      required: false
+  - type: input
+    id: os
+    attributes:
+      label: Your computer
+      description: For example macOS 15 or Windows 11.
+    validations:
+      required: false
   - type: input
     id: node
     attributes:
       label: Node version
+      description: Only if you know it.
     validations:
-      required: true
-  - type: input
-    id: os
-    attributes:
-      label: Operating system
-    validations:
-      required: true
+      required: false
   - type: textarea
     id: logs
     attributes:
-      label: Logs or output
-      description: Paste relevant logs or output. Remove any tokens or secrets first.
+      label: Error message
+      description: Copy it here if you saw one. Take out passwords and keys first.
       render: shell
     validations:
       required: false
-  - type: textarea
-    id: configurable
+  - type: checkboxes
+    id: help
     attributes:
-      label: Should this be configurable?
-      description: >-
-        TILL makes behaviour choices user settings with a sensible default. If
-        people would reasonably want this to work differently, say how.
-    validations:
-      required: false
+      label: Can you help?
+      options:
+        - label: I can try the repaired version.
+        - label: I can send the repair as a pull request.
   - type: checkboxes
     id: checks
     attributes:
-      label: Before submitting
+      label: Before you send it
       options:
-        - label: I removed all credentials and secrets from the logs above
+        - label: My text holds no customer data, no amounts from my books and no names of people.
           required: true
-        - label: I did not attach a ledger that holds real financial data
+        - label: It holds no passwords and no keys.
           required: true
