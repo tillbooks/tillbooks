@@ -220,9 +220,10 @@ test('pj-exp-cost: a posted expense claim line on the project is cost, at its ba
     employee: { firstName: 'Lea', lastName: 'Beispiel', employmentPct: 80, startsOn: '2026-01-01', contactId: vendor.contact.id },
     idempotencyKey: w.key('e'),
   }).employeeId;
-  const claim = (amount, tag) => {
+  const claim = (amount, tag, more = {}, before = () => {}) => {
     const claimId = w.must('expense_claim_create', { employeeId, title: `Reise ${tag}`, idempotencyKey: w.key('cl') }).claimId;
-    w.must('expense_line_upsert', { claimId, line: { expenseDate: '2026-07-03', category: 'travel', amountMinor: amount, projectId }, idempotencyKey: w.key('ln') });
+    w.must('expense_line_upsert', { claimId, line: { expenseDate: '2026-07-03', category: 'travel', amountMinor: amount, projectId, ...more }, idempotencyKey: w.key('ln') });
+    before(claimId);
     w.must('expense_claim_submit', { claimId, idempotencyKey: w.key('s') });
     w.deps.store.db.prepare("UPDATE expense_claim SET created_by = 'claimant' WHERE workspace_id = ? AND id = ?").run(w.workspaceId, claimId);
     // A governed seat never approves (agent_cannot_approve): approve as a person, not the claimant.
@@ -241,6 +242,18 @@ test('pj-exp-cost: a posted expense claim line on the project is cost, at its ba
   assert.equal(drill.rows.length, 1);
   assert.equal(drill.totalMinor, 4000);
   assert.equal(w.must('project_budget_actual', { projectId }).actualCostMinor, 4000, 'the budget counts it while costs count');
+  // A Bezugsteuer line of 1.0.0-beta.11.2 holds 37.00 + 3.00. Approved now, 40.00 went to the expense account.
+  const abroad = { category: 'other', taxCode: 'BEZUG', ownNote: 'Dienst aus dem Ausland' };
+  const asBefore = (claimId) => w.deps.store.db.prepare('UPDATE expense_line SET tax_base_minor = 3700, tax_amount_minor = 300 WHERE workspace_id = ? AND claim_id = ?').run(w.workspaceId, claimId);
+  claim(4000, 'drei', abroad, asBefore);
+  assert.equal(w.must('costing_project_pl', { projectId }).costBreakdown.expenseClaimsMinor, 8000, 'the cost is what was booked');
+  assert.equal(w.must('project_budget_actual', { projectId }).actualCostMinor, 8000);
+  // One that the older version booked itself stays at what it booked.
+  const old = claim(4000, 'vier', abroad, asBefore);
+  const { posted_entry_id: entry } = w.deps.store.db.prepare('SELECT posted_entry_id FROM expense_claim WHERE id = ?').get(old);
+  w.deps.store.db.exec('DROP TRIGGER journal_line_no_update_posted');
+  assert.ok(w.deps.store.db.prepare("UPDATE journal_line SET tax_base_minor = 3700 WHERE entry_id = ? AND tax_code = 'BEZUG'").run(entry).changes > 0);
+  assert.equal(w.must('costing_project_pl', { projectId }).costBreakdown.expenseClaimsMinor, 11700);
   w.must('costing_budget_plan_set', { projectId, includesCosts: false, idempotencyKey: w.key('inc') });
   assert.equal(w.must('project_budget_actual', { projectId }).actualCostMinor, 0, 'the project override takes the claim out of the budget');
 });

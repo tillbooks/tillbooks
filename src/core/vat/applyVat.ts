@@ -490,6 +490,16 @@ export function vatIntentRules(kind: string): VatIntentRules {
 }
 
 /**
+ * Does an amount that was PAID hold the tax of `taxCode`? Not under Bezugsteuer: the foreign supplier charged no Swiss VAT, so
+ * what was paid is the base and the tax is owed on top (`pricesOnBase`). An unknown code is judged where it is resolved.
+ */
+export function paidHoldsTax(ctx: WorkspaceContext, taxCode: string | null): boolean {
+  if (taxCode === null) return true;
+  const row = ctx.store.db.prepare('SELECT kind FROM tax_code WHERE workspace_id = ? AND code = ?').get(ctx.workspaceId, taxCode) as { kind: string } | undefined;
+  return row === undefined || !vatIntentRules(row.kind).pricesOnBase;
+}
+
+/**
  * One booked line on its UNNATURAL side (a refund on an input code, a customer refund or credit on an output
  * code) is the SAME booking mirrored: debit and credit swapped, every other field kept, so the tax is
  * reduced, never invented. The A02 gate then stamps the trace negated (`reconcileAndStampVat`).

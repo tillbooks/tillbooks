@@ -29,6 +29,8 @@ const { registerRuntime, resetRuntimeRegistration, selectRuntimeModel } = await 
 const { NOT_AUTOMATABLE } = await import('../../dist/core/automation/denylist.js');
 const { CAPABILITY_FOR_ACTION } = await import('../../dist/core/access/actionCapabilities.js');
 const { assertClaimInvariantHolds, world, importLines, must, refused, secondWorkspace, TELCO_IBAN } = await import('./bank-inbox-support.mjs');
+const { postEntry } = await import('../../dist/core/ledger/postEntry.js');
+const { createAccount } = await import('../../dist/core/accounts/accounts.js');
 const { stubAdapter, stubManifest, stubDecideBlock } = await import('../voice/fixtures.mjs');
 
 afterEach(assertClaimInvariantHolds);
@@ -435,4 +437,27 @@ test('A39 §12 (owner 30.09.2026): the measured calibration is recorded with the
 
 test('A39 §12 OP6: none of the above opened a socket', () => {
   assert.deepEqual(probe.violations, []);
+});
+
+test('a model names no account for the credit of a payer of card payouts, whichever way the stronger rungs fall silent', () => {
+  // The payer is known from the journal only (a book moved in): the gross on sales, a fee kept back.
+  const ask = (name, before) => {
+    const t = world();
+    const entry = (description, date, lines) => must(postEntry(t.ctx, { date, source: 'manual', description, idempotencyKey: `${description}-${date}`, lines: lines.map(([n, debit, credit]) => ({ account: t.acc(n), ...(debit ? { debit } : { credit }) })) }));
+    before(t, entry);
+    entry(`${name} Auszahlung`, '2026-06-02', [['1020', 9700, 0], ['6900', 300, 0], ['3400', 0, 10000]]);
+    const { lines } = importLines(t, { statementId: 'PAYER', entries: [{ ref: 'L', cd: 'CRDT', amountMinor: 16215, name, ustrd: 'Auszahlung' }, { ref: 'C', cd: 'CRDT', amountMinor: 700, name: 'Kaffee Muster', ustrd: 'Danke' }] });
+    register(t, { decide: picks('3400') });
+    must(suggestBankLines(t.ctx, { idempotencyKey: 'ask' }));
+    assert.equal(lineOf(t, lines.C).proposal.reasonCode, 'model_suggested', 'an ordinary customer keeps the model');
+    return lineOf(t, lines.L).proposal.reasonCode;
+  };
+  const clearing = (t) => must(createAccount(t.ctx, { number: '1095', name: 'Durchlaufkonto', type: 'asset', idempotencyKey: 'acc-1095' }));
+  assert.equal(ask('Zahlfix Payments', () => {}), 'no_proposal', 'nothing to repeat');
+  assert.equal(ask('Zahlfix', (t, entry) => { clearing(t); entry('Zahlfix Auszahlung', '2026-05-02', [['1020', 5000, 0], ['1095', 0, 5000]]); }), 'no_proposal', 'one clearing booking under a name of one word');
+  assert.equal(ask('Zahlfix Payments', (t, entry) => {
+    clearing(t);
+    const id = entry('Zahlfix Payments Auszahlung', '2026-05-02', [['1020', 5000, 0], ['1095', 0, 5000]]) && t.acc('1095');
+    t.store.db.prepare('UPDATE account SET archived = 1 WHERE workspace_id = ? AND id = ?').run(t.workspaceId, id);
+  }), 'no_proposal', 'the clearing account was archived');
 });

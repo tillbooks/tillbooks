@@ -1107,6 +1107,27 @@ export interface PostingReplay {
 /** What a posting preview needs: a `postEntry` input, without the key a write is remembered under. */
 export type PostingPreviewInput = Omit<PostEntryInput, 'idempotencyKey'>;
 
+/** The lock that keeps `input` out of its day (closed year, locked month, filed MWST period), or null. */
+function closedPeriod(ctx: WorkspaceContext, input: PostingPreviewInput): Extract<Result, { ok: false }> | null {
+  const periodOpen = ctx.periods.assertOpen(input.date);
+  if (periodOpen.ok) return null;
+  // The year-close sealing entry may post over a soft/filing lock, but never into a year-close seal;
+  // every other source honours all locks. A38 (D129 leg 2): the MWST settlement and its own reversal
+  // share the relaxation (conditions 1 and 2 are enforced by `rejectSettlementViolations` and
+  // the mirror check; this is condition 3, the seal), because the transfer of a filed period's VAT
+  // balances is dated the period end and lands inside the `vat_filed` lock by construction.
+  const isYearSeal = periodOpen.kind === 'hard' && periodOpen.reason === 'year_close';
+  const relaxed = input.source === 'close' || input.source === VAT_SETTLEMENT_SOURCE || reversesSettlement(ctx, input);
+  return !relaxed || isYearSeal ? periodOpen : null;
+}
+
+/** Thrown inside the posting's transaction, so a refusal under the write lock leaves nothing and is not remembered under the key. */
+class PeriodClosedMeanwhile extends Error {
+  constructor(readonly refusal: Extract<Result, { ok: false }>) {
+    super('period_locked');
+  }
+}
+
 /**
  * The PRE-WRITE half of `postEntry`, extracted so a read can ask what a post would do (D152 amendment).
  *
@@ -1261,18 +1282,8 @@ export function previewPostingLines(
   const guarded = checkPostingGuards(ctx, { date: input.date, source: input.source, reversesEntryId: input.reversesEntryId, lines: validated.lines });
   if (guarded) return refuse(guarded);
 
-  const periodOpen = ctx.periods.assertOpen(input.date);
-  if (!periodOpen.ok) {
-    // The year-close sealing entry may post over a soft/filing lock, but never into a year-close seal;
-    // every other source honours all locks. A38 (D129 leg 2): the MWST settlement and its own reversal
-    // share the relaxation (conditions 1 and 2 were enforced above by `rejectSettlementViolations` and
-    // the mirror check; this is condition 3, the seal), because the transfer of a filed period's VAT
-    // balances is dated the period end and lands inside the `vat_filed` lock by construction.
-    const isYearSeal = periodOpen.kind === 'hard' && periodOpen.reason === 'year_close';
-    const relaxed =
-      input.source === 'close' || input.source === VAT_SETTLEMENT_SOURCE || reversesSettlement(ctx, input);
-    if (!relaxed || isYearSeal) return { ok: false, error: periodOpen, stamped: validated.lines };
-  }
+  const closed = closedPeriod(ctx, input);
+  if (closed) return { ok: false, error: closed, stamped: validated.lines };
 
   return { ok: true, lines: validated.lines, fx: fx.resolved };
 }
@@ -1378,17 +1389,25 @@ function postEntryUnder(ctx: WorkspaceContext, input: PostEntryInput, scope: str
   if (!prepared.ok) return prepared.error;
   const { lines, fx } = prepared;
 
-  return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, scope, () => {
-    const entryId = writePostedEntry(ctx, input, lines, fx);
-    // The type argument is the pin: with it, this literal is judged against `PostEntryOk`, so a typo
-    // or a dropped field is an error HERE rather than an `undefined` in the Studio.
-    return ok<PostEntryOk>({
-      entryId,
-      // §H-FX is reported back, not merely stored: a caller that just posted a foreign-currency entry
-      // must be able to say which rate priced it without going back to the database for it. Same
-      // predicate as the row write, so what the caller is told and what the books hold agree even at
-      // parity, where the rate is 1 and the conversion still happened.
-      ...(statesConversionBasis(fx) ? { currency: fx.currency, fxRate: fx.rate, fxRateAsOf: fx.rateAsOf } : {}),
+  try {
+    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, scope, () => {
+      // Another program on the same file may have closed the period since the check above. From here on nobody else writes.
+      const closed = closedPeriod(ctx, input);
+      if (closed) throw new PeriodClosedMeanwhile(closed);
+      const entryId = writePostedEntry(ctx, input, lines, fx);
+      // The type argument is the pin: with it, this literal is judged against `PostEntryOk`, so a typo
+      // or a dropped field is an error HERE rather than an `undefined` in the Studio.
+      return ok<PostEntryOk>({
+        entryId,
+        // §H-FX is reported back, not merely stored: a caller that just posted a foreign-currency entry
+        // must be able to say which rate priced it without going back to the database for it. Same
+        // predicate as the row write, so what the caller is told and what the books hold agree even at
+        // parity, where the rate is 1 and the conversion still happened.
+        ...(statesConversionBasis(fx) ? { currency: fx.currency, fxRate: fx.rate, fxRateAsOf: fx.rateAsOf } : {}),
+      });
     });
-  });
+  } catch (e) {
+    if (e instanceof PeriodClosedMeanwhile) return e.refusal;
+    throw e;
+  }
 }

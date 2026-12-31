@@ -38,7 +38,7 @@ import { requireString, requireDate, optionalDate, optionalText, optionalId } fr
 import { postEntry } from '../ledger/postEntry.js';
 import { reverseOwnedEntry, EXPENSE_CLAIM_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
 import type { LineInput } from '../ledger/postEntry.js';
-import { buildVatLines, computeLineTax } from '../vat/applyVat.js';
+import { buildVatLines, computeLineTax, paidHoldsTax } from '../vat/applyVat.js';
 import { resolveFxRate, baseCurrencyOf } from '../fx/rates.js';
 import { ROLE_ACCOUNT_NUMBER, resolveBankAccount } from '../payments/accounts.js';
 import { recordPayment, PAYMENT_INTENTS } from '../payments/payment.js';
@@ -374,7 +374,7 @@ export function upsertLine(ctx: WorkspaceContext, input: LineUpsertInput): Resul
   let taxBase: number | null = null;
   let taxAmount: number | null = null;
   if (taxCode !== null && taxCode !== 'none') {
-    const computed = computeLineTax(ctx, { amountMinor: amountBase, amountIsGross: true, taxCode, supplyDate: line.expenseDate });
+    const computed = computeLineTax(ctx, { amountMinor: amountBase, amountIsGross: paidHoldsTax(ctx, taxCode), taxCode, supplyDate: line.expenseDate });
     if (!computed.ok) return computed;
     if (!EXPENSE_TAX_KINDS.has(computed.kind as string)) {
       return err('needs_input_tax_code', { field: 'taxCode', taxCode, kind: computed.kind });
@@ -748,7 +748,7 @@ function buildPostingPlan(ctx: WorkspaceContext, lines: LineRow[]): PostingPlan 
         counterAccount: counter,
         revenueOrExpenseAccount: l.expense_account_id,
         amountMinor: l.amount_base_minor,
-        amountIsGross: true,
+        amountIsGross: paidHoldsTax(ctx, l.tax_code),
         taxCode: l.tax_code,
         direction: 'input',
         supplyDate: l.expense_date,

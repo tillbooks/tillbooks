@@ -51,7 +51,7 @@ import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
 import { Provenance } from '../../components/Provenance';
 import { Status, type StatusKind } from '../../components/Status';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
 import { IconButton } from '../../components/IconButton';
 import { Tabs } from '../../components/Tabs';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
@@ -81,6 +81,7 @@ import {
   type DebtorAccountOption,
 } from './model';
 import { PaymentPlanning } from './PaymentPlanning';
+import { payErrorMessage, prepaymentsRead } from './runFile';
 import { StatusReport } from './StatusReport';
 import { Remittance } from './Remittance';
 import './CreditorPayments.css';
@@ -133,40 +134,9 @@ const MATCH_MARK_KIND: Record<string, StatusKind> = {
   nothing_received: 'pending',
 };
 
-type Translate = (key: string, params?: Record<string, string | number>) => string;
 
 /** The `blockedBy` codes the payable row names in its own words; any other reads "nicht zahlbar". */
 const BLOCK_WORDS: ReadonlySet<string> = new Set(['bill_on_hold', 'direct_debit_supplier', 'vendor_on_hold']);
-
-/**
- * Every refusal of the run verbs in words (US-A18.8, US-A18.9, US-A18.11 to US-A18.13), through the
- * shared `refusalText`: the surface's own `pay.error.<code>` sentence with the engine's detail (the
- * date, the currencies, the next banking day), else the shared `errors.<code>`, else the code itself
- * in a neutral line, never a retry sentence for a refusal a retry will not change.
- */
-export function payErrorMessage(t: Translate, error: Err): string {
-  const day = (value: unknown) => (typeof value === 'string' ? formatDate(value) : '');
-  // A48: the Skonto refusals carry their fix in `reason`, under the general `invalid_input`.
-  const reason = typeof error.reason === 'string' ? error.reason : '';
-  const skontoKey =
-    error.error === 'invalid_input' && reason === 'skonto_above_terms'
-      ? 'pay.skonto.aboveTerms'
-      : error.error === 'invalid_input' && reason === 'skonto_needs_full_settlement'
-        ? 'pay.skonto.needsFull'
-        : undefined;
-  return refusalText(t, error, {
-    own: 'pay.error',
-    ...(skontoKey === undefined ? {} : { keys: { invalid_input: skontoKey } }),
-    params: {
-      until: day(error.untilDate),
-      date: day(error.executionDate),
-      next: day(error.nextBankingDay),
-      runCurrency: typeof error.runCurrency === 'string' ? error.runCurrency : '',
-      accountCurrency: typeof error.accountCurrency === 'string' ? error.accountCurrency : '',
-    },
-    fallbackText: t('pay.error.unmapped', { code: error.error }),
-  });
-}
 
 /** One run this act made: its batch, its file, and what happens to the file (A36). */
 interface RunResult {
@@ -274,6 +244,7 @@ function CreditorPaymentsView() {
   const [runs, setRuns] = useState<BatchView[] | null>(null);
   const [runsFailed, setRunsFailed] = useState(false);
   const [openRun, setOpenRun] = useState<string | null>(null);
+  const runsRef = useRef<HTMLElement | null>(null);
   const [runFile, setRunFile] = useState<FileAnswer | null>(null);
   const [runBusy, setRunBusy] = useState(false);
   const [runError, setRunError] = useState<Err | null>(null);
@@ -671,6 +642,17 @@ function CreditorPaymentsView() {
     for (const group of groups) {
       const outcome = await runOne(group);
       if (!outcome.ok) {
+        const { batchId } = outcome.error;
+        if (outcome.error.error === 'prepayment_open' && typeof batchId === 'string') {
+          // The run is made and waits for a word: it opens with the question, the bill's way out and the way on beside it.
+          delete createActs.current[group.currency];
+          setSelected((prev) => new Set([...prev].filter((id) => !group.ids.includes(id) && !made.some((r) => r.batch.items.some((i) => i.vendorBillId === id)))));
+          setOpenRun(batchId);
+          setRunError(outcome.error);
+          runsRef.current?.scrollIntoView?.({ block: 'start' });
+          void load();
+          break;
+        }
         setGenError(outcome.error);
         setGenErrorStale(outcome.stale);
         setGenErrorCurrency(split ? group.currency : null);
@@ -687,7 +669,7 @@ function CreditorPaymentsView() {
     if (made.length > 0) setResults(made);
     setGenerating(false);
     void loadRuns();
-  }, [workspaceId, groups, accountFor, runOne, split, loadRuns]);
+  }, [workspaceId, groups, accountFor, runOne, split, load, loadRuns]);
 
   /**
    * US-A18.9: "Bank rechnet um": the person confirms the conversion for the refused currency, and the
@@ -751,19 +733,20 @@ function CreditorPaymentsView() {
 
   /** kr-pay-batches: the file of an earlier generated run, read again (identical bytes, no re-flip). */
   const fetchRunFile = useCallback(
-    async (run: BatchView) => {
+    async (run: BatchView, seenPrepaymentIds: string[] | null = null) => {
       if (workspaceId === null) return;
       setRunBusy(true);
       setRunError(null);
-      const response = await client.call('generate_pain001', { workspaceId, batchId: run.id, idempotencyKey: newKey() });
+      const response = await client.call('generate_pain001', { workspaceId, batchId: run.id, ...(seenPrepaymentIds === null ? {} : { seenPrepaymentIds }), idempotencyKey: newKey() });
       setRunBusy(false);
       if (isErr(response.body)) {
         setRunError(response.body);
         return;
       }
       setRunFile(fileAnswerOf(response.body));
+      if (seenPrepaymentIds !== null) void loadRuns();
     },
-    [client, workspaceId],
+    [client, workspaceId, loadRuns],
   );
 
   /**
@@ -811,6 +794,7 @@ function CreditorPaymentsView() {
     }
     const gone = discardTarget.id;
     setDiscardTarget(null);
+    setRunError(null);
     setResults((prev) => prev.filter((r) => r.batch.id !== gone));
     setRunFile((prev) => (prev !== null && prev.batch.id === gone ? null : prev));
     void load();
@@ -840,6 +824,7 @@ function CreditorPaymentsView() {
         return;
       }
       setRemoveTarget(null);
+      setRunError(null);
       const next = (response.body as { batchId?: unknown }).batchId;
       setOpenRun(typeof next === 'string' ? next : null);
       setRunFile(null);
@@ -1324,6 +1309,8 @@ function CreditorPaymentsView() {
   const runDetail = (run: BatchView) => {
     const currency = batchCurrency(run);
     const file = runFile !== null && runFile.batch.id === run.id ? runFile : null;
+    // A47: the run pays a bill beside an open Anzahlung; a person who read that goes on.
+    const prepaidSeen = run.status === 'draft' && runError?.batchId === run.id ? prepaymentsRead(runError) : null;
     return (
       <div className="pay-cp-run-detail">
         <ul className="pay-cp-run-items" aria-label={t('pay.runs.items')}>
@@ -1363,6 +1350,11 @@ function CreditorPaymentsView() {
           {run.status === 'draft' && runError !== null && runError.error === 'needs_release' && (
             <button type="button" className="btn btn--secondary btn--sm" disabled={runBusy || !canGenerate} onClick={() => void releaseRun(run)}>
               {t('pay.runs.release')}
+            </button>
+          )}
+          {prepaidSeen !== null && (
+            <button type="button" className="btn btn--secondary btn--sm" disabled={runBusy || !canGenerate} onClick={() => void fetchRunFile(run, prepaidSeen)}>
+              {t('pay.runs.payBeside')}
             </button>
           )}
           {(run.status === 'generated' || run.status === 'draft') &&
@@ -1592,7 +1584,7 @@ function CreditorPaymentsView() {
 
           {/* kr-pay-batches: every run, newest first; a row opens in place (layout A). */}
           {!loading && error === null && (runs !== null || runsFailed) && (
-            <section className="pay-cp-runs" aria-labelledby="pay-cp-runs-title">
+            <section ref={runsRef} className="pay-cp-runs" aria-labelledby="pay-cp-runs-title">
               <h2 id="pay-cp-runs-title" className="pay-cp-runs-title">
                 {t('pay.runs.title')}
                 {runs !== null && <span className="pay-cp-runs-count">{runs.length}</span>}

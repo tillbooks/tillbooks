@@ -120,11 +120,18 @@ test('R4-1 path 1: customize=auto, post=ask: the agent ENABLING a post_entry rul
   fireContactCreated(deps, workspaceId);
   assert.equal(posted(deps, workspaceId), 0, 'an entry posted through a rule the agent enabled under customize');
 
-  // The human approves the Vorschlag: the replay runs as the human and the rule fires from then on.
+  // The human approves the Vorschlag: the rule is on. It is still the agent's, so while `post` asks each firing is a Vorschlag of its own.
   assert.equal(human(deps, 'approve_drafted_action', { workspaceId, actionId: enabled.actionId }).ok, true);
   assert.equal(ruleRow(deps, ruleId).enabled, 1);
   fireContactCreated(deps, workspaceId);
+  assert.equal(posted(deps, workspaceId), 0);
+  const filed = deps.store.db.prepare("SELECT id FROM agent_action WHERE workspace_id = ? AND action_tool = 'post_entry' AND status = 'pending'").all(workspaceId);
+  assert.equal(filed.length, 1);
+  assert.equal(human(deps, 'approve_drafted_action', { workspaceId, actionId: filed[0].id }).ok, true);
   assert.equal(posted(deps, workspaceId), 1);
+  setDial(deps, workspaceId, { post: 'auto' });
+  fireContactCreated(deps, workspaceId);
+  assert.equal(posted(deps, workspaceId), 2, 'set to automatic it posts by itself');
   deps.store.close();
 });
 

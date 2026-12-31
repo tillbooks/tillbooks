@@ -46,7 +46,7 @@ import type { Result } from '../result.js';
 import { requireString, requireDate, optionalDate, optionalId, optionalText } from '../ledger/inputGuards.js';
 import { postEntry, previewPostingLines, statesConversionBasis } from '../ledger/postEntry.js';
 import { reverseOwnedEntry, VENDOR_BILL_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
-import { buildVatLines, computeLineTax } from '../vat/applyVat.js';
+import { buildVatLines, computeLineTax, paidHoldsTax } from '../vat/applyVat.js';
 import type { VatJournalLine } from '../vat/applyVat.js';
 import { resolveTax } from '../vat/resolveTax.js';
 import { resolveFxRate, baseCurrencyOf } from '../fx/rates.js';
@@ -508,6 +508,8 @@ function figuresFor(
   // D237: "keine MWST" is stored on the bill as the deliberate `none` (so a later post sees the choice was
   // made), and priced as no code, so the legs and their trace are exactly what a bill without one booked.
   if (input.taxCode === 'none') input = { ...input, taxCode: null };
+  // Bezugsteuer: the supplier charged no Swiss VAT, so what the paper asks for is the base, owed in full, and the tax comes on top.
+  if (input.amountIsGross && !paidHoldsTax(ctx, input.taxCode)) input = { ...input, amountIsGross: false };
   const computed = computeLineTax(ctx, {
     amountMinor: input.amountMinor,
     amountIsGross: input.amountIsGross,
@@ -782,7 +784,8 @@ function prepare(ctx: WorkspaceContext, input: CreateVendorBillInput): PreparedB
     dueDate: input.dueDate ?? defaultDueDate(ctx, vendor.id, billDate),
     supplyDate,
     currency,
-    amountIsGross,
+    // Stored as it is priced: under Bezugsteuer the amount of the paper is the base (`figuresFor`).
+    amountIsGross: amountIsGross && paidHoldsTax(ctx, taxCode),
     taxCode,
     figures,
   };
@@ -1089,6 +1092,10 @@ function postBillRow(ctx: WorkspaceContext, bill: VendorBillRow): Result {
   );
   const baseGross = totalBaseDebit(ctx, entryId);
 
+  // A draft from before 1.0.0-beta.11.3 may still read a Bezugsteuer amount as gross: the figures just booked have it as the base.
+  if (bill.amount_is_gross === 1 && stored.length === 0 && !paidHoldsTax(ctx, bill.tax_code)) {
+    ctx.store.db.prepare("UPDATE vendor_bill SET amount_is_gross = 0 WHERE workspace_id = ? AND id = ? AND status = 'draft'").run(ctx.workspaceId, bill.id);
+  }
   ctx.store.db
     .prepare(
       `UPDATE vendor_bill
@@ -1663,6 +1670,8 @@ export function updateVendorBillDraft(ctx: WorkspaceContext, input: UpdateVendor
     });
   }
   const pick = <K extends keyof UpdateVendorBillDraftInput>(k: K, stored: unknown): unknown => (input[k] !== undefined ? input[k] : stored ?? undefined);
+  // From Bezugsteuer to a code whose tax is in the price: the sum of the paper stays what is owed, so it is a gross amount again.
+  const leavesBezugsteuer = storedLines(ctx, bill.id).length === 0 && input.amountMinor === undefined && typeof input.taxCode === 'string' && !paidHoldsTax(ctx, bill.tax_code) && paidHoldsTax(ctx, input.taxCode);
   const merged: CreateVendorBillInput = {
     vendorId: pick('vendorId', resolveContactRef(ctx, bill.contact_id)?.id ?? bill.contact_id) as string,
     billDate: pick('billDate', bill.bill_date) as string,
@@ -1671,7 +1680,7 @@ export function updateVendorBillDraft(ctx: WorkspaceContext, input: UpdateVendor
     ...(pick('vendorReference', bill.vendor_reference) !== undefined ? { vendorReference: pick('vendorReference', bill.vendor_reference) as string } : {}),
     currency: pick('currency', bill.currency) as string,
     amountMinor: pick('amountMinor', bill.amount_is_gross === 1 ? bill.gross_minor : bill.net_minor) as number,
-    amountIsGross: pick('amountIsGross', bill.amount_is_gross === 1) as boolean,
+    amountIsGross: pick('amountIsGross', bill.amount_is_gross === 1 || leavesBezugsteuer) as boolean,
     taxCode: (input.taxCode !== undefined ? input.taxCode : bill.tax_code) ?? null,
     expenseAccountId: pick('expenseAccountId', bill.expense_account_id) as string,
     ...(pick('costCenterId', bill.cost_center_id) !== undefined ? { costCenterId: pick('costCenterId', bill.cost_center_id) as string } : {}),

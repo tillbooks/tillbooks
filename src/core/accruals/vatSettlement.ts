@@ -26,6 +26,10 @@
  *              preview and post refuse `saldo_input_vat_booked {balance}` and the human corrects the
  *              book first. Netting that balance into 2201 would understate what the ESTV is owed by
  *              exactly the Vorsteuer the return never deducted (critic finding, 2026-09-09).
+ *              3809 takes only the invoiced tax of the period's own turnover, the entries that carry a tax
+ *              code (what the return itself reads), and what somebody already booked between 2200 and 3809. Whatever else moved 2200 is a debt to the ESTV or its
+ *              payment (the opening balance of the old books, a payment booked on 2200), never income: it
+ *              goes to 2201 whole, as it does under effektiv.
  *
  * A negative movement flips the sides (a quarter of credit notes leaves 2200 in debit) and a zero leg is
  * omitted; a period with no movement on any account is `nothing_to_settle`. Every amount is base minor.
@@ -56,6 +60,7 @@ import { requireString } from '../ledger/inputGuards.js';
 import { VAT_SETTLEMENT_SOURCE } from '../ledger/postEntry.js';
 import { postEntryInternalChecked } from '../ledger/innerPosting.js';
 import type { LineInput } from '../ledger/postEntry.js';
+import { OPENING_KEY_PREFIX } from '../ledger/openingBalances.js';
 import { reverseOwnedEntry } from '../ledger/reverseEntry.js';
 import {
   computeVatReturn,
@@ -155,6 +160,7 @@ interface AccountIdRow {
 
 interface MovementRow {
   output_minor: number;
+  turnover_minor: number;
   input_1170_minor: number;
   input_1171_minor: number;
 }
@@ -234,11 +240,17 @@ function accountsOf(ctx: WorkspaceContext, numbers: readonly string[]): Result<{
  * `source='vat_settlement'` entries and their reversals (the same predicate `bookedVatByEntry` in
  * `abrechnung.ts` applies, so what this settles is what the return compared against). Output is the net
  * credit on 2200, input the net debit on each Vorsteuer account: a reversal subtracts by construction.
+ * `turnover_minor` is the part of the output that entries with a tax-coded line booked. The 2200 line itself
+ * carries no code (the code rides the revenue line, `abrechnung.ts`), so the entry is what tells them apart;
+ * a reversal copies the codes of what it reverses. What somebody booked by hand between 2200 and 3809 is
+ * `handBookedFlatRate`.
  */
 function movementOf(ctx: WorkspaceContext, periodStart: string, periodEnd: string): MovementRow {
   return ctx.store.db
     .prepare(
       `SELECT COALESCE(SUM(CASE WHEN a.number = ? THEN l.base_credit_minor - l.base_debit_minor ELSE 0 END), 0) AS output_minor,
+              COALESCE(SUM(CASE WHEN a.number = ? AND EXISTS (SELECT 1 FROM journal_line t WHERE t.entry_id = e.id AND t.tax_code IS NOT NULL)
+                                THEN l.base_credit_minor - l.base_debit_minor ELSE 0 END), 0) AS turnover_minor,
               COALESCE(SUM(CASE WHEN a.number = ? THEN l.base_debit_minor - l.base_credit_minor ELSE 0 END), 0) AS input_1170_minor,
               COALESCE(SUM(CASE WHEN a.number = ? THEN l.base_debit_minor - l.base_credit_minor ELSE 0 END), 0) AS input_1171_minor
          FROM journal_line l
@@ -251,6 +263,7 @@ function movementOf(ctx: WorkspaceContext, periodStart: string, periodEnd: strin
     )
     .get(
       OUTPUT_VAT_ACCOUNT,
+      OUTPUT_VAT_ACCOUNT,
       INPUT_VAT_ACCOUNTS[0],
       INPUT_VAT_ACCOUNTS[1],
       ctx.workspaceId,
@@ -260,6 +273,49 @@ function movementOf(ctx: WorkspaceContext, periodStart: string, periodEnd: strin
       ctx.workspaceId,
       VAT_SETTLEMENT_SOURCE,
     ) as MovementRow;
+}
+
+/**
+ * The flat rate somebody already booked by hand between 2200 and 3809 in the period, as a net credit on 2200: with it
+ * left out the settlement would book that difference a second time. Of an entry without a tax code only the amount that
+ * stands on opposite sides of the two accounts counts; the rest of it on 2200 is a debt or its payment. An opening never
+ * counts, nor its reversal: its 3809 is the old year's cost and its 2200 a debt, side by side in one entry.
+ */
+function handBookedFlatRate(ctx: WorkspaceContext, periodStart: string, periodEnd: string): number {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT e.id AS id,
+              SUM(CASE WHEN a.number = ? THEN l.base_credit_minor - l.base_debit_minor ELSE 0 END) AS on_2200,
+              SUM(CASE WHEN a.number = ? THEN l.base_debit_minor - l.base_credit_minor ELSE 0 END) AS on_3809
+         FROM journal_line l
+         JOIN journal_entry e ON e.id = l.entry_id
+         JOIN account a ON a.id = l.account_id
+        WHERE e.workspace_id = ? AND e.status = 'posted' AND e.date >= ? AND e.date <= ? AND e.source <> ?
+          AND a.number IN (?, ?)
+          AND NOT EXISTS (SELECT 1 FROM journal_line t WHERE t.entry_id = e.id AND t.tax_code IS NOT NULL)
+        GROUP BY e.id`,
+    )
+    .all(OUTPUT_VAT_ACCOUNT, SALDO_TAX_ACCOUNT, ctx.workspaceId, periodStart, periodEnd, VAT_SETTLEMENT_SOURCE, OUTPUT_VAT_ACCOUNT, SALDO_TAX_ACCOUNT) as {
+    id: string;
+    on_2200: number;
+    on_3809: number;
+  }[];
+  // The entry a chain of reversals goes back to: what it was decides, not the storno in front of it.
+  const root = ctx.store.db.prepare(
+    `WITH RECURSIVE chain(id) AS (
+       SELECT ?
+       UNION SELECT e.reverses_entry_id FROM journal_entry e JOIN chain c ON e.id = c.id WHERE e.workspace_id = ? AND e.reverses_entry_id IS NOT NULL)
+     SELECT e.source AS source, e.idempotency_key AS key FROM journal_entry e JOIN chain c ON e.id = c.id
+      WHERE e.workspace_id = ? AND e.reverses_entry_id IS NULL`,
+  );
+  let sum = 0;
+  for (const r of rows) {
+    if (r.on_2200 === 0 || r.on_3809 === 0 || r.on_2200 > 0 !== r.on_3809 > 0) continue;
+    const from = root.get(r.id, ctx.workspaceId, ctx.workspaceId) as { source: string; key: string | null } | undefined;
+    if (from === undefined || from.source === VAT_SETTLEMENT_SOURCE || (from.source === 'import' && (from.key ?? '').startsWith(`${OPENING_KEY_PREFIX}:`))) continue;
+    sum += Math.sign(r.on_2200) * Math.min(Math.abs(r.on_2200), Math.abs(r.on_3809));
+  }
+  return sum;
 }
 
 /**
@@ -349,8 +405,10 @@ export function settlementModelOf(ctx: WorkspaceContext, period: string): Result
   let inputMinor = 0;
   if (method === 'saldo') {
     // The Saldosteuersatz shape (Q3). The flat-rate tax due is what the ESTV is owed and lands on 2201;
-    // whatever the books carried on 2200 (the invoiced tax, when sales were booked net) is emptied, and
-    // the difference between the two is the Saldo income effect on 3809. With no 2200 movement the
+    // the invoiced tax of the period's turnover (when sales were booked net) is emptied from 2200, and
+    // the difference between the two is the Saldo income effect on 3809. What no tax-coded entry put on
+    // 2200 (an opening debt, a payment to the ESTV) is emptied too, but to 2201: sent to 3809 it would turn
+    // a debt into income, or its payment into a cost. With no 2200 movement the
     // entry is the owner's Dr 3809 / Cr 2201 exactly. NO Vorsteuer leg, ever (Art. 37 MWSTG): a balance
     // on 1170 / 1171 up to the period end is a booking error the human corrects first, and while it
     // stands (and no settlement of this period does) the model is refused by name rather than netted
@@ -373,11 +431,12 @@ export function settlementModelOf(ctx: WorkspaceContext, period: string): Result
       }
     }
     const taxDue = declaredOutput;
+    const ofTheTurnover = moved.turnover_minor + handBookedFlatRate(ctx, found.periodStart, found.periodEnd);
     const out = leg('output', OUTPUT_VAT_ACCOUNT, id(OUTPUT_VAT_ACCOUNT), outputMinor);
     if (out !== null) lines.push(out);
-    const diff = leg('saldo_difference', SALDO_TAX_ACCOUNT, id(SALDO_TAX_ACCOUNT), taxDue - outputMinor);
+    const diff = leg('saldo_difference', SALDO_TAX_ACCOUNT, id(SALDO_TAX_ACCOUNT), taxDue - ofTheTurnover);
     if (diff !== null) lines.push(diff);
-    target = taxDue;
+    target = taxDue + (outputMinor - ofTheTurnover);
   } else {
     inputMinor = moved.input_1170_minor + moved.input_1171_minor;
     const out = leg('output', OUTPUT_VAT_ACCOUNT, id(OUTPUT_VAT_ACCOUNT), outputMinor);

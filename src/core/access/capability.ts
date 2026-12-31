@@ -257,10 +257,17 @@ export function parseCapabilities(json: string): readonly Capability[] {
  * check read the installer and let plugin code pass as a person.
  */
 export function isGovernedSeat(store: SqliteStore, actor: string): boolean {
+  return isPluginCallActor(actor) || isMachineSeat(store, actor);
+}
+
+/**
+ * Is this actor a machine by its own nature, whatever is running right now? Asked of somebody who is NOT the caller, such as the author
+ * of a rule that fires inside a plugin's call: the plugin borrows its installer's seat, and that makes no machine of the person.
+ */
+export function isMachineSeat(store: SqliteStore, actor: string): boolean {
   if (actor === AGENT_ACTOR) return true;
   // D264: a personal API token is a machine acting for a person, never the person.
   if (isTokenActor(actor)) return true;
-  if (isPluginCallActor(actor)) return true;
   const row = store.db.prepare('SELECT kind FROM user WHERE actor_id = ?').get(actor) as { kind: string } | undefined;
   return row?.kind === 'agent';
 }

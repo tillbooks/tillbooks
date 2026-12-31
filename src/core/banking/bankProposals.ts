@@ -22,7 +22,7 @@
  *       are computed amounts proposes them (`rule_computed`, `check`, or `sure` under
  *       `bank.buchungsregel_computed_mode` = `bulk`);
  *   (d) history: the account and VAT code this counterparty was booked to last time, with the count:
- *       `learned`;
+ *       `learned`; a card payout teaches neither this rung nor the next (`pastBookings.ts`);
  *   (d2) D167: the journal: the newest posted entry on this bank ledger, same direction, whose text
  *       carries the counterparty's normalised name, `check` (a migrated book suggests from day one);
  *   (d') D144 (spec §12): a calibrated model's recorded choice among code-built candidate accounts
@@ -39,6 +39,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { payoutEntryIds } from '../settlement/payoutEntries.js';
 import { normalizeIban } from '../setup/iban.js';
 import type { Result } from '../result.js';
 import { resolveRole, isRejection } from '../payments/accounts.js';
@@ -47,6 +48,8 @@ import { rankDebitCandidates, readCamtMatchConfig } from './debitRanking.js';
 import type { CamtMatchConfig } from './debitRanking.js';
 import { HAS_REVERSAL_SQL, bankLegsOf, claimedLegs, lineBookingDate, signedAmountOf } from './bankLines.js';
 import type { BankLineIgnoreReason, BankTxnDetailRow, BankTxnRow, BookBankLineTarget } from './bankLines.js';
+import { keepsBack, teachingFor, wholeOn } from './pastBookings.js';
+import type { PastBooking } from './pastBookings.js';
 import { modelRungContext, modelRungProposal } from './bankModelRung.js';
 import type { ModelRungContext } from './bankModelRung.js';
 import { computedLegsOf, liveRulesIndex, restLegIndex, standardKeyOfLine, suggestionTargetUsable, VAT_ACCOUNT_NUMBERS } from './bankStandards.js';
@@ -232,7 +235,7 @@ interface OwnAccount {
   iban: string;
 }
 
-interface HistoryHit {
+interface HistoryHit extends PastBooking {
   accountId: string;
   taxCode: string | null;
   date: string;
@@ -404,7 +407,7 @@ function baseCurrencyOfPc(ctx: WorkspaceContext, pc: ProposalContext): string {
 }
 
 /** One posted entry on a bank ledger, as the journal rung (d2) reads it. */
-interface JournalHit {
+interface JournalHit extends PastBooking {
   entryId: string;
   date: string;
   /** Every bank ledger the entry moves, with the sign of that movement (+1 debit, money in). */
@@ -680,6 +683,8 @@ function journalIndex(ctx: WorkspaceContext, accounts: readonly { ledger_account
     )
     .all(...ledgers, ctx.workspaceId) as { id: string; date: string; description: string | null }[];
   const ledgerSet = new Set(ledgers);
+  const payouts = payoutEntryIds(ctx);
+  const onBalanceSheet = balanceSheetAccounts(ctx);
   const vatAccounts = new Set(
     (
       ctx.store.db
@@ -720,8 +725,12 @@ function journalIndex(ctx: WorkspaceContext, accounts: readonly { ledger_account
     for (const [ledger, n] of net) if (n !== 0) ledgerSigns.set(ledger, n > 0 ? 1 : -1);
     if (ledgerSigns.size === 0) continue;
     const main = legs.find((l) => !ledgerSet.has(l.accountId) && !vatAccounts.has(l.accountId));
-    if (main === undefined || controlAccounts.has(main.accountId)) continue;
-    hits.push({ entryId: e.id, date: e.date, ledgerSigns, tokens: tokensOf(e.description), accountId: main.accountId, taxCode: main.taxCode });
+    const recorded = payouts.has(e.id);
+    if (main === undefined || (!recorded && controlAccounts.has(main.accountId))) continue;
+    const passedOver = (id: string): boolean => ledgerSet.has(id) || vatAccounts.has(id);
+    const moneyIn = [...ledgerSigns.values()].includes(1);
+    const payout = recorded ? 'recorded' : moneyIn && keepsBack(legs, passedOver) ? 'kept_back' : null;
+    hits.push({ entryId: e.id, date: e.date, ledgerSigns, tokens: tokensOf(e.description), accountId: main.accountId, taxCode: main.taxCode, moneyIn, payout, wholeOnBalanceSheet: wholeOn(onBalanceSheet, legs, passedOver) });
   }
   return hits;
 }
@@ -857,22 +866,23 @@ function journalProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTx
   const wanted = name.split(' ');
   const sign = row.credit_debit === 'CRDT' ? 1 : -1;
   const matches = (h: JournalHit): boolean => h.ledgerSigns.get(ledger.ledgerAccountId) === sign && wanted.every((t) => h.tokens.has(t));
-  const journal = journalOf(ctx, pc);
-  const at = journal.findIndex(matches);
-  if (at === -1) return null;
-  const hit = journal[at]!;
+  // A card payout teaches nothing, and an older entry does not speak in its place (`pastBookings.ts`).
+  const { hits, payer } = teachingFor(journalOf(ctx, pc).filter(matches), sign === 1);
+  const hit = hits[0];
+  // For a payer of payouts the ladder ends here whenever this rung is silent: a model names no account for it either.
+  const silent = payer ? noProposal() : null;
+  if (hit === undefined) return silent;
   // Critic D167-5: a ONE-token name ("MIGROS") is also a word in unrelated texts ("Migros Bank
   // Hypothekarzins"), so it speaks only when CORROBORATED: the next older matching entry books the same
   // account. A recurring counterparty of a migrated book has many entries; a stray hit stays silent.
   if (wanted.length === 1) {
-    let second: JournalHit | undefined;
-    for (let i = at + 1; i < journal.length && second === undefined; i += 1) if (matches(journal[i]!)) second = journal[i];
-    if (second === undefined || second.accountId !== hit.accountId) return null;
+    const second = hits[1];
+    if (second === undefined || second.accountId !== hit.accountId) return silent;
   }
   // Critic D167-3: the standard rung's guards. A main leg on an account that is archived or no longer a
   // valid target (or a code that is gone, archived or cannot apply there) keeps the rung silent rather
   // than prefill what `book_bank_line` refuses; a migrated book is the one that holds such entries.
-  if (!suggestionTargetUsable(ctx, hit.accountId, hit.taxCode)) return null;
+  if (!suggestionTargetUsable(ctx, hit.accountId, hit.taxCode)) return silent;
   // On a line outside the base currency the code is dropped, as (c2) does: no code can be booked there.
   const vatDropped = hit.taxCode !== null && row.currency !== baseCurrencyOfPc(ctx, pc);
   const taxCode = vatDropped ? null : hit.taxCode;
@@ -888,12 +898,17 @@ function journalProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTx
   };
 }
 
+/** The accounts that stand on the balance sheet: the ones a whole payout may go to (its clearing account). */
+function balanceSheetAccounts(ctx: WorkspaceContext): Set<string> {
+  return new Set((ctx.store.db.prepare("SELECT id FROM account WHERE workspace_id = ? AND type IN ('asset', 'liability')").all(ctx.workspaceId) as { id: string }[]).map((a) => a.id));
+}
+
 /**
  * Every live `accounts` booking (and every adopted pre-A39 camt entry A20 created from a line), read off
  * the DECISION's declared `entry_id` (never a link's `target_id`, critic A39R2-1), grouped by the line's
  * counterparty key, newest first, each with the account and VAT code of the booking's
- * largest non-bank, non-VAT leg. Bounded to the most recent 2000 bookings: history is a hint, not an
- * audit.
+ * largest non-bank, non-VAT leg, and what makes it a card payout's (`pastBookings.ts`).
+ * Bounded to the most recent 2000 bookings: history is a hint, not an audit.
  */
 function historyIndex(ctx: WorkspaceContext): Map<string, HistoryHit[]> {
   const rows = ctx.store.db
@@ -939,20 +954,22 @@ function historyIndex(ctx: WorkspaceContext): Map<string, HistoryHit[]> {
       .filter((r): r is Exclude<ReturnType<typeof resolveRole>, Result> => !isRejection(r))
       .map((r) => r.id),
   );
-  const legsByEntry = new Map<string, { accountId: string; taxCode: string | null; amount: number }[]>();
+  const payouts = rows.length === 0 ? new Set<string>() : payoutEntryIds(ctx);
+  const onBalanceSheet = balanceSheetAccounts(ctx);
+  const legsByEntry = new Map<string, { accountId: string; taxCode: string | null; debit: number; credit: number }[]>();
   const entryIds = [...new Set(rows.map((r) => r.entryId))];
   for (let i = 0; i < entryIds.length; i += 500) {
     const chunk = entryIds.slice(i, i + 500);
     const found = ctx.store.db
       .prepare(
-        `SELECT entry_id AS entryId, account_id AS accountId, tax_code AS taxCode, debit_minor + credit_minor AS amount
+        `SELECT entry_id AS entryId, account_id AS accountId, tax_code AS taxCode, debit_minor AS debit, credit_minor AS credit
            FROM journal_line WHERE entry_id IN (${chunk.map(() => '?').join(', ')})
           ORDER BY entry_id, (debit_minor + credit_minor) DESC, rowid`,
       )
-      .all(...chunk) as { entryId: string; accountId: string; taxCode: string | null; amount: number }[];
+      .all(...chunk) as { entryId: string; accountId: string; taxCode: string | null; debit: number; credit: number }[];
     for (const l of found) {
       const list = legsByEntry.get(l.entryId) ?? [];
-      list.push({ accountId: l.accountId, taxCode: l.taxCode, amount: l.amount });
+      list.push({ accountId: l.accountId, taxCode: l.taxCode, debit: l.debit, credit: l.credit });
       legsByEntry.set(l.entryId, list);
     }
   }
@@ -962,12 +979,17 @@ function historyIndex(ctx: WorkspaceContext): Map<string, HistoryHit[]> {
     const key = counterpartyKeyOf(ctx, r, r);
     if (key === null) continue;
     const bank = bankLedger.get(r.bankAccountId);
-    const main = (legsByEntry.get(r.entryId) ?? []).find((l) => l.accountId !== bank && !vatAccounts.has(l.accountId));
+    const passedOver = (id: string): boolean => id === bank || vatAccounts.has(id);
+    const legs = legsByEntry.get(r.entryId) ?? [];
+    const recorded = payouts.has(r.entryId);
+    const main = legs.find((l) => !passedOver(l.accountId));
     if (main === undefined) continue;
     // Critic A39-11: history never pre-fills a control-account booking (settling is open_item).
-    if (controlAccounts.has(main.accountId)) continue;
+    if (!recorded && controlAccounts.has(main.accountId)) continue;
+    const moneyIn = r.credit_debit === 'CRDT';
+    const payout = recorded ? 'recorded' : moneyIn && keepsBack(legs, passedOver) ? 'kept_back' : null;
     const list = index.get(key) ?? [];
-    list.push({ accountId: main.accountId, taxCode: main.taxCode, date: r.date });
+    list.push({ accountId: main.accountId, taxCode: main.taxCode, date: r.date, moneyIn, payout, wholeOnBalanceSheet: wholeOn(onBalanceSheet, legs, passedOver) });
     index.set(key, list);
   }
   return index;
@@ -1599,6 +1621,11 @@ function payoutProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxn
   };
 }
 
+/** The end of the ladder (e). */
+function noProposal(): BankLineProposal {
+  return { target: null, certainty: 'open', reasonCode: 'no_proposal', reasonParams: {}, vatCode: null };
+}
+
 function ladderForLine(
   ctx: WorkspaceContext,
   pc: ProposalContext,
@@ -1609,8 +1636,8 @@ function ladderForLine(
   if (upper !== null) return upper;
 
   const key = counterpartyKeyOf(ctx, row, detail);
-  const hits = key === null ? undefined : pc.history.get(key);
-  if (hits !== undefined && hits.length > 0) {
+  const { hits, payer } = teachingFor((key === null ? undefined : pc.history.get(key)) ?? [], row.credit_debit === 'CRDT');
+  if (hits.length > 0) {
     const last = hits[0]!;
     const count = hits.filter((h) => h.accountId === last.accountId && h.taxCode === last.taxCode).length;
     return {
@@ -1624,6 +1651,9 @@ function ladderForLine(
       vatCode: last.taxCode,
     };
   }
+
+  // A credit of a payer who pays out cards: no one account stands for it, so neither the journal nor a model names one.
+  if (payer) return noProposal();
 
   // (d2) D167: the journal, so a migrated book suggests from day one; always `check`.
   const d2 = journalProposal(ctx, pc, row, detail);
@@ -1648,5 +1678,5 @@ function ladderForLine(
     };
   }
 
-  return { target: null, certainty: 'open', reasonCode: 'no_proposal', reasonParams: {}, vatCode: null };
+  return noProposal();
 }

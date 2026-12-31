@@ -315,6 +315,8 @@ export interface RefusalView {
   differenceMinor: number | null;
   differenceAccountHint: string | null;
   account: string | null;
+  /** The last day of the business year before: where an opening with income and expenses belongs. */
+  lastDayBefore: string | null;
 }
 
 export function refusalViewOf(body: unknown): RefusalView | null {
@@ -333,5 +335,6 @@ export function refusalViewOf(body: unknown): RefusalView | null {
     differenceMinor: typeof r.differenceMinor === 'number' ? r.differenceMinor : null,
     differenceAccountHint: str(r.differenceAccountHint),
     account: accountField === '' ? null : accountField,
+    lastDayBefore: str(r.lastDayBefore),
   };
 }

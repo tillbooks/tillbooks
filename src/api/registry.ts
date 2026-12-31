@@ -2101,7 +2101,11 @@ export const ACTIONS: readonly ActionDef[] = [
         typeOfSubmission: {
           type: 'integer',
           enum: [1, 2, 3],
-          description: 'eCH-0217 typeOfSubmission: 1 Ersteinreichung (default), 2 Korrekturabrechnung, 3 Jahresabstimmung.',
+          description: 'eCH-0217 typeOfSubmission: 1 Ersteinreichung (default), 2 Korrekturabrechnung (the whole figures again, replacing the return sent before). 3 Jahresabstimmung is refused with annual_reconciliation_not_produced: it declares only the differences, which TILL does not produce yet.',
+        },
+        periodDeviationApproved: {
+          type: 'boolean',
+          description: 'true states that the ESTV sanctioned a period that is no whole quarter, half-year, month or year: the first or last period of the Steuerpflicht, a Schlussabrechnung, or the part of a switch year. Without it such a period answers period_length_not_statutory. Ask the person, never assume it.',
         },
       },
       ['periodStart', 'periodEnd'],

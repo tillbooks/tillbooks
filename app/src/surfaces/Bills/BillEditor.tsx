@@ -515,6 +515,8 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
    * carry one across a rate change); a new capture sends none, so the engine prices it at the bill date.
    */
   const supplyDate = supplyOverride !== '' ? supplyOverride : (bill?.supplyDate ?? billDate);
+  // Bezugsteuer comes on top of what the paper asks for, whichever way the amount is typed: the bill is booked so.
+  const taxOnTop = options?.taxCodes.find((c) => c.code === taxCode)?.kind === 'reverse_charge';
   const previewSeq = useRef(0);
   const loadPreview = useCallback(async () => {
     const seq = ++previewSeq.current;
@@ -527,7 +529,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
     const response = await client.call('vat_preview', {
       workspaceId,
       amountMinor,
-      amountIsGross,
+      amountIsGross: amountIsGross && !taxOnTop,
       // "keine MWST" previews as no code at all; the bill itself sends `none`.
       ...(taxCode === '' || taxCode === 'none' ? {} : { taxCode }),
       supplyDate,
@@ -535,7 +537,7 @@ export function BillEditor({ bill, onClose, onSaved, onOpenBill, onChanged, onCr
     if (!alive.current || seq !== previewSeq.current) return;
     setPreview(isErr(response.body) ? null : parseVatPreview(response.body));
     setPreviewing(false);
-  }, [client, workspaceId, amountMinor, amountIsGross, taxCode, supplyDate]);
+  }, [client, workspaceId, amountMinor, amountIsGross, taxOnTop, taxCode, supplyDate]);
 
   useEffect(() => {
     void loadPreview();

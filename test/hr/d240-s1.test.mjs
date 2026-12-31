@@ -187,6 +187,24 @@ test('D240 sp-card-paid-by, sp-card-guard: a company card line books on the card
   assert.deepEqual(counts(t.store, t.workspaceId), before);
 });
 
+test('Bezugsteuer on an expense comes on top: the card and the person are credited with what was paid, to the Rappen', () => {
+  for (const [paidBy, account] of [['company', '2100'], ['employee', '2260']]) {
+    const t = setup();
+    setSetting(t, 'spesen.card_paid_by', 'on');
+    setSetting(t, 'spesen.card_account', '2100');
+    const { claimId } = draft(t);
+    const l = line(t, claimId, { category: 'other', amountMinor: 4000, taxCode: 'BEZUG', ownNote: 'Dienst aus dem Ausland', paidBy }, 'bz');
+    assert.equal(l.ok, true, JSON.stringify(l));
+    line(t, claimId, { category: 'other', amountMinor: 1081, taxCode: 'VST-M', ownNote: 'Papier', paidBy }, 'vs');
+    approve(t, claimId);
+    assert.equal(accountBalance(t.store, t.workspaceId, account), 5081, `${paidBy}: what was paid`);
+    assert.equal(accountBalance(t.store, t.workspaceId, '2200'), 324, 'the Bezugsteuer owed: 8.1 per cent of 40.00');
+    assert.equal(accountBalance(t.store, t.workspaceId, '1170'), -405, 'and reclaimed, beside the Vorsteuer of the other line');
+    const trace = t.store.db.prepare("SELECT tax_base_minor AS base, tax_amount_minor AS tax FROM expense_line WHERE claim_id = ? AND tax_code = 'BEZUG'").get(claimId);
+    assert.deepEqual([trace.base, trace.tax], [4000, 324]);
+  }
+});
+
 test('D240 sp-acct-commute: a salary-class line is not posted as Spesen and is listed for the payroll', () => {
   const t = setup();
   assert.equal(upsertCategory(t.ctx, { category: { id: 'commute', label: 'Arbeitsweg', accountNumber: '6200', lohnausweisClass: 'salary' }, idempotencyKey: 'k' }).ok, true);

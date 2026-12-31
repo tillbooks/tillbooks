@@ -646,3 +646,41 @@ describe('planning-model helpers', () => {
     expect(low.x).toBeLessThan(8 + (2 / 3) * (720 - 16));
   });
 });
+
+describe('US-A47.9: a run drafted from the plan beside an open Anzahlung', () => {
+  it('says which Anzahlung is open and sends it back as seen when a person goes on', async () => {
+    const user = userEvent.setup();
+    const asks: Record<string, unknown>[] = [];
+    const base = transportFor({
+      liquidity_plan_propose: ok({ planId: 'pplan_1', replayed: false, plan: PLAN }),
+      liquidity_plan_draft_batches: ok({ planId: 'pplan_1', status: 'drafted', ...DRAFTED.draft, plan: DRAFTED }),
+      get_payment_batch: ok({ batch: { status: 'generated', items: [] } }),
+    });
+    renderWith(async (action, input) => {
+      if (action !== 'generate_pain001') return base(action, input);
+      const i = input as Record<string, unknown>;
+      asks.push(i);
+      if (i.seenPrepaymentIds !== undefined) return ok({ filename: 'lauf.xml', xmlBase64: 'PGE+PC9hPg==' });
+      const prepayments = [{ supplierPrepaymentId: 'sp_9', date: '2026-07-01', openMinor: 200_000, currency: 'CHF' }];
+      return { status: 422, body: { ok: false, error: 'prepayment_open', batchId: 'pbatch_1', prepaymentIds: ['sp_9'], bills: [{ vendorBillId: 'vbill_2', vendorName: 'Server Hosting AG', prepayments }] } };
+    });
+    await screen.findByRole('img');
+    await user.type(screen.getByLabelText(/Mindestbestand/), '20000');
+    await user.click(screen.getByRole('button', { name: 'Vorschlag berechnen' }));
+    await user.click(await screen.findByRole('button', { name: 'Zahlungsläufe entwerfen' }));
+    await user.click(await screen.findByRole('button', { name: 'pain.001 erzeugen' }));
+    expect(await screen.findByText(/Server Hosting AG \(CHF 2.000\.00, 01\.07\.2026\)/)).toBeTruthy();
+    // A new proposal is a new question: the old one goes, and its button with it.
+    await user.click(screen.getByRole('button', { name: 'Vorschlag berechnen' }));
+    await user.click(await screen.findByRole('button', { name: 'Zahlungsläufe entwerfen' }));
+    await screen.findByRole('button', { name: 'pain.001 erzeugen' });
+    expect(screen.queryByRole('button', { name: 'Trotzdem bezahlen' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'pain.001 erzeugen' }));
+    await screen.findByText(/Server Hosting AG/, { selector: '[role="alert"] *' });
+    await user.click(screen.getByRole('button', { name: 'Trotzdem bezahlen' }));
+    expect(await screen.findByRole('link', { name: 'Datei herunterladen' })).toBeTruthy();
+    expect(asks).toHaveLength(3);
+    expect(asks[2]).toMatchObject({ batchId: 'pbatch_1', seenPrepaymentIds: ['sp_9'] });
+    expect(screen.queryByRole('button', { name: 'Trotzdem bezahlen' })).toBeNull();
+  });
+});

@@ -2,6 +2,60 @@
   "$comment": "What's new (spec O00, D199): shown once in the Studio after an update and on tillbooks.ch/changelog. One entry per released version, newest first; the first entry may be the one \"unreleased\" entry (no date) for develop builds, renamed to the version when it is released. Each entry holds 2 to 4 items (a small release such as 1.0.0-beta.12.1 or 1.0.1: 1 to 4, all of the kind fixed): kind (new, improved or fixed), icon (a name from RELEASE_ICONS in notes.ts), a title of at most 40 characters with no final period, a body of ONE sentence of at most 110 characters ending in a period, both in en and de-CH (du, real umlauts, ss never the sharp s), no em dashes, through the humanizer. Optional security: true on a security repair (kind fixed). Optional go: a Studio route such as /journal. node ops/release.mjs bump refuses a version without an entry, and test/releases/whats-new.test.mjs fails when the running version has none.",
   "releases": [
     {
+      "version": "1.0.0-beta.11.3",
+      "date": "2026-12-31",
+      "items": [
+        {
+          "kind": "fixed",
+          "icon": "vat",
+          "title": {
+            "en": "Bezugsteuer on top of the bill",
+            "de-CH": "Bezugsteuer kommt zur Rechnung dazu"
+          },
+          "body": {
+            "en": "For a foreign bill of CHF 100.00 you owe the supplier 100.00, and the tax comes on top.",
+            "de-CH": "Bei einer Rechnung aus dem Ausland über CHF 100.00 schuldest du 100.00, und die Steuer kommt dazu."
+          }
+        },
+        {
+          "kind": "fixed",
+          "icon": "bank",
+          "title": {
+            "en": "A payment run asks about prepayments",
+            "de-CH": "Zahlungslauf fragt bei Anzahlungen nach"
+          },
+          "body": {
+            "en": "If you recorded a prepayment to the supplier, the run names it before it makes the file.",
+            "de-CH": "Hast du beim Lieferanten eine Anzahlung erfasst, nennt der Lauf sie, bevor er die Datei erstellt."
+          }
+        },
+        {
+          "kind": "fixed",
+          "icon": "vat",
+          "title": {
+            "en": "VAT you owe stays a debt",
+            "de-CH": "Geschuldete MWST bleibt eine Schuld"
+          },
+          "body": {
+            "en": "With a Saldosteuersatz, an old VAT debt is never booked as income any more.",
+            "de-CH": "Mit einem Saldosteuersatz wird eine alte MWST-Schuld nicht mehr als Ertrag gebucht."
+          }
+        },
+        {
+          "kind": "fixed",
+          "icon": "agent",
+          "title": {
+            "en": "Rules of your agent ask again",
+            "de-CH": "Regeln deines Agenten fragen wieder"
+          },
+          "body": {
+            "en": "Rules your agent set up on its own now file a proposal while the approval level is «ask».",
+            "de-CH": "Regeln, die dein Agent selbst angelegt hat, machen bei der Stufe «fragen» jetzt einen Vorschlag."
+          }
+        }
+      ]
+    },
+    {
       "version": "1.0.0-beta.11.2",
       "date": "2026-12-30",
       "items": [

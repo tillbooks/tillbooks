@@ -17,6 +17,7 @@
       "bill_on_hold": "A chosen bill is on hold. Release it or untick it.",
       "direct_debit_supplier": "This vendor collects by direct debit. The bill belongs in no run.",
       "vendor_on_hold": "This vendor has a payment hold.",
+      "prepayment_open": "Open prepayment to {prepaid}. This run does not count it. Take the bill out of the run and settle the prepayment first, for example by setting it off.",
       "iban_change_pending": "The vendor's IBAN changed and waits for your confirmation.",
       "iban_unconfirmed": "The vendor's IBAN is not confirmed yet.",
       "invalid_amount": "The amount must be above 0 and at most the open amount.",
@@ -160,6 +161,7 @@
       "newIban": "new IBAN",
       "partial": "part payment",
       "release": "Release the run",
+      "payBeside": "Pay anyway",
       "skonto": "Skonto {amount}"
     },
     "discard": {

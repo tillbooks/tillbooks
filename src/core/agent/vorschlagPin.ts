@@ -1841,6 +1841,8 @@ export const PIN_FOR_VERB: Readonly<Record<string, readonly PinField[]>> = {
   // D176: an ignore that follows a "Nicht buchen" rule names that rule (kept on the decision for its next
   // step); pinned, so a rule edited after the proposal makes the approval refuse rather than record it.
   ignore_bank_line: [{ field: 'standardId', record: 'bank_standard' }],
+  // Under `bills.recurring_mode` = post the run books each bill, and the kind and the rate of its code say what is owed.
+  run_due_bill_series: [{ workspace: true, record: 'tax_codes_all' }],
   vat_settlement_post: [{ workspace: true, record: 'tax_codes_all' }],
   vat_configure: [{ workspace: true, record: 'tax_codes_all' }],
   // D185 (security review): an import books by the stored template and checks the file's VAT against the

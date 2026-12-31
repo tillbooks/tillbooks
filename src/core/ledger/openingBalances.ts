@@ -528,9 +528,12 @@ export function prevalidateOpeningBalances(ctx: WorkspaceContext, input: SetOpen
  * balance, so the clarification line is a CREDIT of that magnitude, and the mirror holds. Taking the
  * absolute value anywhere in here would put both cases on the same side while every total still tied
  * out, which is precisely the class of defect that survives a total-level check.
+ *
+ * `by`: a migration plan books its opening on the first day of the year whatever its cutover date, so the refusal of a
+ * result on that day would only stop it (`opening_carries_result`). Never read from what a caller sends.
  */
-export function setOpeningBalances(ctx: WorkspaceContext, input: SetOpeningBalancesInput): Result {
-  const plan = planOpening(ctx, input);
+export function setOpeningBalances(ctx: WorkspaceContext, input: SetOpeningBalancesInput, by: 'caller' | 'migration_plan' = 'caller'): Result {
+  const plan = planOpening(ctx, input, by);
   if (plan.kind !== 'post') return plan.result;
   const { asOf, year, entryKey, idempotencyKey, lines, debitMinor, creditMinor, differenceMinor } = plan;
 
@@ -572,9 +575,24 @@ export function setOpeningBalances(ctx: WorkspaceContext, input: SetOpeningBalan
   }
 }
 
+/**
+ * The income and expense accounts of a set dated on the FIRST day of a business year. A year starts them at zero, so
+ * their balances are the old year's result: posted on that day they would be the new year's income and cost. Most
+ * programs print the balance list before the closing entry, so this is an ordinary file. Dated the last day of the old
+ * year, or inside a year, the same lines are right and pass.
+ */
+function resultOnFirstDay(ctx: WorkspaceContext, asOf: string, fyStart: string, lines: readonly LineInput[]): { number: string; balanceMinor: number }[] {
+  if (asOf.slice(5) !== fyStart) return [];
+  return lines.flatMap((line) => {
+    const account = resolveAccount(ctx, line.account);
+    if (account === undefined || (account.type !== 'income' && account.type !== 'expense')) return [];
+    return [{ number: account.number, balanceMinor: (line.debit ?? 0) - (line.credit ?? 0) }];
+  });
+}
+
 /** Every check `setOpeningBalances` makes before it posts, in its order, reading and never writing. */
-function planOpening(ctx: WorkspaceContext, input: SetOpeningBalancesInput): OpeningPlan {
-  const checked = checkOpening(ctx, input);
+function planOpening(ctx: WorkspaceContext, input: SetOpeningBalancesInput, by: 'caller' | 'migration_plan' = 'caller'): OpeningPlan {
+  const checked = checkOpening(ctx, input, 'post', by);
   if (checked instanceof OpeningPostPlan) return { kind: 'post', ...checked };
   // A memo replay is the only Result `checkOpening` answers that is ok: every other answer is a refusal.
   return checked.ok ? { kind: 'replay', result: checked } : { kind: 'refused', result: checked };
@@ -604,6 +622,7 @@ function checkOpening(
   ctx: WorkspaceContext,
   input: SetOpeningBalancesInput,
   mode: 'post' | 'preview' = 'post',
+  by: 'caller' | 'migration_plan' = 'caller',
 ): Result | OpeningPostPlan {
   const guard =
     (mode === 'post' ? requireString(input.idempotencyKey, 'idempotencyKey') : undefined) ??
@@ -674,6 +693,21 @@ function checkOpening(
       accounts: occupied,
       reason:
         'seeding an opening position onto an account that already carries a balance on that date would double-count it: reverse the entry that put it there (a bank opening balance from A19 is the usual one) or leave the account out of this set',
+    });
+  }
+
+  // Asked of the set itself, not of the clarification line below: that account a person names for the difference.
+  const ofTheOldYear = by === 'migration_plan' ? [] : resultOnFirstDay(ctx, asOf, fyStart, lines);
+  if (ofTheOldYear.length > 0) {
+    return err('opening_carries_result', {
+      asOf,
+      year,
+      lastDayBefore: dayBefore(asOf),
+      accounts: ofTheOldYear,
+      // Credits less debits: a profit is positive.
+      resultMinor: ofTheOldYear.reduce((sum, a) => sum - a.balanceMinor, 0),
+      reason: 'a business year starts its income and expense accounts at zero, so these balances are the result of the year before and would count as income and cost of the new year',
+      remedy: 'date the opening on lastDayBefore, so the result stays in its year, or send the balances after the closing entry, with the result on an equity account',
     });
   }
 

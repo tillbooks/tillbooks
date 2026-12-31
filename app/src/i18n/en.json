@@ -454,6 +454,7 @@
     }
   },
   "errors": {
+    "prepayment_open": "A prepayment to the supplier is still open, and this payment run does not count it. Check it, then make the file under Creditor payments.",
     "report_this": "Report this error",
     "invalid_input": "An input was invalid. Please check the fields and try again.",
     "account_in_use": "This bank account is in use, so this change is refused: an opening balance is posted on it, or a payment batch that is still a draft or generated (not yet paid) names its IBAN. If the IBAN really changed, discard that batch or mark it paid first. Nothing was changed.",

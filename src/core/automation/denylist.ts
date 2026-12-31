@@ -1171,6 +1171,8 @@ export const NOT_AUTOMATABLE_INPUTS: Readonly<Record<string, Readonly<Record<str
   // as its author, so a person-authored rule would release the hold with no person present; it may still
   // reverse an entry, never with the override.
   reverse_entry: { overrideReason: new Set(['*']) },
+  // A47: paying a bill beside an open Anzahlung is a person's word on this one run.
+  generate_pain001: { seenPrepaymentIds: new Set(['*']) },
 };
 
 /** The input field and value a rule may never fire `tool` with, or undefined when the input is admissible. */

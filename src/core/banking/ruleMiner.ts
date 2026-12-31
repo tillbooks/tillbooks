@@ -20,6 +20,11 @@
  * at once, the groups with the newest booking first. THE MINER NEVER WRITES A RULE (N03 §6b Fixed): only an
  * approval does, through `set_bank_standard` like any other.
  *
+ * A CARD PAYOUT TEACHES NOTHING (`pastBookings.ts`): a line booked with a payout of the settlement feed joins no
+ * group (its payout rule repeats it, `payoutRule.ts`), a payer with such a line, or whose newest credit was entered with what was kept back, gets no rule that puts a whole
+ * credit on one income or expense account, and a Vorschlag mined from either before is voided. A booking with its
+ * parts entered by hand is offered as before: that rule asks for each part.
+ *
  * §H-TENANT on every query; the Vorschlag carries the workspace it was mined in.
  */
 
@@ -31,6 +36,7 @@ import type { Err, Result } from '../result.js';
 import { getSetting } from '../settings/settings.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { enqueueDraftedAction } from '../agent/draftedActions.js';
+import { payoutEntryIds } from '../settlement/payoutEntries.js';
 import { bankLedgerOfLine, lineBookingDate, readActiveLink, readBankTxn, readBankTxnDetail } from './bankLines.js';
 import type { BankLineLeg, BankTxnDetailRow, BankTxnRow } from './bankLines.js';
 import { buildAccountsLines } from './bankBooking.js';
@@ -417,13 +423,27 @@ export function mineRules(ctx: WorkspaceContext): Result<MineRulesOk> {
   // Newest first, so each group's first line is its newest and the groups come out newest evidence first.
   const groups = new Map<string, { key: string; direction: BankStandardDirection; shape: BookedShape; shapeKey: string; lines: LineRow[] }>();
   let considered = 0;
+  const payouts = payoutEntryIds(ctx);
+  const payers = new Set<string>();
+  const creditSeen = new Set<string>();
   for (const r of rows) {
     const key = counterpartyKeyOf(ctx, r, detailOf(r));
     if (key === null) continue;
+    if (payouts.has(r.decision_entry as string)) {
+      payers.add(key);
+      continue;
+    }
     const shape = bookedShapeOf(ctx, r, r.decision_entry as string);
     if (shape === null) continue;
     considered += 1;
     const direction = directionOf(r);
+    // Newest first: the payer's newest credit was entered with what was kept back (`kept_back`).
+    if (direction === 'in' && !creditSeen.has(key)) {
+      creditSeen.add(key);
+      const net = new Map<string, number>();
+      for (const l of shape.legs) net.set(l.accountId, (net.get(l.accountId) ?? 0) + (l.against ? -l.sizeMinor : l.sizeMinor));
+      if ([...net.values()].some((n) => n < 0)) payers.add(key);
+    }
     const shapeKey = shapeKeyOf(shape);
     const id = `${key}|${direction}|${shapeKey}`;
     const g = groups.get(id) ?? { key, direction, shape, shapeKey, lines: [] };
@@ -434,7 +454,7 @@ export function mineRules(ctx: WorkspaceContext): Result<MineRulesOk> {
   const system: WorkspaceContext = { ...ctx, actor: MINER_ACTOR };
   // N03 (critic, finding 1): a pending mined Vorschlag whose pattern a rule now covers is void before anything
   // is drafted, so it neither waits in Pendenzen nor counts against the cap.
-  const voided = voidCoveredMinedDrafts(ctx, pc);
+  const voided = voidCoveredMinedDrafts(ctx, pc, payouts, payers);
   let open = openMinedCount(ctx);
   let capped = 0;
   const out: MinedGroup[] = [];
@@ -445,6 +465,7 @@ export function mineRules(ctx: WorkspaceContext): Result<MineRulesOk> {
     if (ruleRungSpeaks(ctx, pc, newest, detailOf(newest))) continue;
     const legs = recipeOfShape(ctx, g.shape);
     if (legs === null || !recipeUsable(ctx, legs, g.shape.viaAccountId)) continue;
+    if (g.direction === 'in' && payers.has(g.key) && wholeOnProfitAndLoss(ctx, legs)) continue;
     const shapeHash = shapeHashOf(g.direction, g.shapeKey);
     const mineKey = `${MINED_RULE_KEY_PREFIX}${g.key}:${shapeHash}`;
     // N03 (critic, finding 6): only the miner's own rows (drafted as system) answer for a pattern; the prefix
@@ -496,13 +517,20 @@ export function mineRules(ctx: WorkspaceContext): Result<MineRulesOk> {
   return ok<MineRulesOk>({ ran: true, since, considered, groups: out, capped, voided });
 }
 
+/** Does this recipe put the whole line on ONE income or expense account? */
+function wholeOnProfitAndLoss(ctx: WorkspaceContext, legs: readonly unknown[]): boolean {
+  if (legs.length !== 1) return false;
+  const type = (ctx.store.db.prepare('SELECT type FROM account WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, (legs[0] as { accountId?: unknown }).accountId) as { type: string | null } | undefined)?.type;
+  return type !== 'asset' && type !== 'liability';
+}
+
 /**
  * N03 (critic, finding 1): every PENDING mined Vorschlag whose line a rule now speaks for (rung c2: one rule,
  * the picker, or "Nicht buchen") goes `stale`: it can never be approved, leaves Pendenzen, and frees its
  * pattern, so a later run drafts it again only if the rule goes away. Only rows the miner drafted (system,
- * with its evidence); a row whose approval already committed is left alone (D165). Answers their ids.
+ * with its evidence), and every one mined from a card payout or for a payer of payouts (`mineRules`); a row whose approval already committed is left alone (D165). Answers their ids.
  */
-function voidCoveredMinedDrafts(ctx: WorkspaceContext, pc: ProposalContext): string[] {
+function voidCoveredMinedDrafts(ctx: WorkspaceContext, pc: ProposalContext, payouts: ReadonlySet<string>, payers: ReadonlySet<string>): string[] {
   const rows = ctx.store.db
     .prepare(
       `SELECT id, payload_json FROM agent_action
@@ -516,13 +544,19 @@ function voidCoveredMinedDrafts(ctx: WorkspaceContext, pc: ProposalContext): str
   const out: string[] = [];
   for (const r of rows) {
     let bankTxnId: unknown;
+    let legs: unknown;
     try {
-      bankTxnId = (JSON.parse(r.payload_json) as { bankTxnId?: unknown }).bankTxnId;
+      ({ bankTxnId, legs } = JSON.parse(r.payload_json) as { bankTxnId?: unknown; legs?: unknown });
     } catch {
       continue;
     }
     const line = typeof bankTxnId === 'string' ? readBankTxn(ctx, bankTxnId) : undefined;
-    if (line === undefined || !ruleRungSpeaks(ctx, pc, line, readBankTxnDetail(ctx, line.id))) continue;
+    if (line === undefined) continue;
+    const detail = readBankTxnDetail(ctx, line.id);
+    const ofPayout =
+      payouts.has(readActiveLink(ctx, line.id)?.entryId ?? '') ||
+      (line.credit_debit === 'CRDT' && payers.has(counterpartyKeyOf(ctx, line, detail) ?? '') && Array.isArray(legs) && wholeOnProfitAndLoss(ctx, legs));
+    if (!ofPayout && !ruleRungSpeaks(ctx, pc, line, detail)) continue;
     if (stale.run(ctx.clock.now(), MINER_ACTOR, ctx.workspaceId, r.id).changes === 1) out.push(r.id);
   }
   return out;

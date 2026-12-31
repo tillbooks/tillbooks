@@ -101,6 +101,8 @@ export interface RunDto {
   /** The capability that would unlock `actionInput`, or null when nothing was held back. */
   withheld: string | null;
   errorCode: string | null;
+  /** The Vorschlag the firing filed instead of acting. */
+  draftedActionId?: string | null;
   actor: string;
   /** How many times this occurrence was delivered again after it was already accounted for. */
   redeliveries: number;
@@ -502,6 +504,9 @@ export function Automations() {
             // The target verb's OWN rejection code, resolved through `runReason` so an unmapped one
             // degrades to the bare code instead of a raw i18n dot-path.
             <span className="automations__reason"> {runReason(t, run.errorCode)}</span>
+          ) : null}
+          {run.draftedActionId != null ? (
+            <span className="automations__reason"> {t('automation.run.proposed')}</span>
           ) : null}
           {/*
             A REDELIVERED OCCURRENCE USED TO LEAVE NO TRACE AT ALL. The counter is durable, so the row

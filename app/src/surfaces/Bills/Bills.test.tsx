@@ -889,6 +889,28 @@ describe('D152: the capture drawer infers before it asks', () => {
     expect('taxCode' in previews[previews.length - 1]).toBe(false);
   });
 
+  it('Bezugsteuer: the split on screen puts the tax on top of what the paper asks for, as the bill is booked', async () => {
+    const previews: Record<string, unknown>[] = [];
+    await captureOnce(
+      {
+        ...HAPPY,
+        list_accounts: CONFIGURED,
+        vat_codes: ok({ taxCodes: [{ code: 'BEZUG', kind: 'reverse_charge', label: 'Bezugsteuer' }] }),
+        vat_preview: (input: Record<string, unknown>) => {
+          previews.push(input);
+          return ok(previewFixture);
+        },
+      },
+      async (dialog) => {
+        await pickVendor(dialog, 'Lieferant GmbH');
+        await userEvent.type(dialog.querySelector('#bill-amount') as HTMLElement, '100');
+        await chooseAccount(dialog, '6500');
+        await pickCode(dialog, 'Bezugsteuer');
+      },
+    );
+    expect(previews[previews.length - 1]).toMatchObject({ taxCode: 'BEZUG', amountMinor: 10000, amountIsGross: false });
+  });
+
   it('Kostenstelle and Projekt only on an account that allows them, and an account change clears them', async () => {
     const writes: Record<string, unknown>[] = [];
     const dialog = await openEditor({

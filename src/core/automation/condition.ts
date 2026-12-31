@@ -23,7 +23,8 @@ import type { WorkspaceContext } from '../context.js';
 import { err } from '../result.js';
 import type { Result } from '../result.js';
 import { readPath } from './events.js';
-import { listFieldValues } from '../customization/index.js';
+import { falseAnyway, ownKeyOf, readOwnField } from './ownFields.js';
+import type { AskedRecord, UnknownCause } from './ownFields.js';
 
 /** The comparison operators (§H-ENUM). A tenth is one edit here plus one i18n key. */
 export const CONDITION_OPS: readonly string[] = [
@@ -112,38 +113,22 @@ export function validateCondition(condition: unknown): Result | undefined {
   return undefined;
 }
 
-/**
- * The data a condition sees: the event payload, plus that entity's G00 custom field values under
- * `custom.<key>` (OP7).
- *
- * The custom values are read LAZILY, only when some clause actually names `custom.`, so a rule that
- * does not use them costs no query. That matters because this runs on the hot path of every write
- * verb that emits an event.
- */
-function resolveField(
-  ctx: WorkspaceContext,
-  payload: Record<string, unknown>,
-  entity: { kind?: string | undefined; id: string },
-  field: string,
-  customCache: { values?: Record<string, unknown> },
-): unknown {
-  if (!field.startsWith('custom.')) return readPath(payload, field);
+/** One clause asked: whether it holds, and, where nobody can say, why (`ownFields.ts`). */
+interface Asked {
+  readonly holds: boolean;
+  readonly unknown?: UnknownCause;
+}
 
-  if (customCache.values === undefined) {
-    customCache.values = {};
-    if (entity.kind !== undefined && entity.id.length > 0) {
-      const read = listFieldValues(ctx, { entityKind: entity.kind, entityId: entity.id });
-      const rows = read.ok ? (read as { values?: unknown }).values : undefined;
-      if (Array.isArray(rows)) {
-        for (const row of rows) {
-          if (!isPlainObject(row)) continue;
-          const key = row.fieldKey ?? row.key;
-          if (typeof key === 'string') customCache.values[key] = row.value;
-        }
-      }
-    }
-  }
-  return customCache.values[field.slice('custom.'.length)];
+/**
+ * The data a condition sees: the event payload, plus the own fields of the record, or of the contact behind it, under `custom.<key>`
+ * (OP7). They are read only when a clause names one, because this runs on the hot path of every write verb that emits an event.
+ */
+function askClause(ctx: WorkspaceContext, payload: Record<string, unknown>, record: AskedRecord, clause: ConditionClause): Asked {
+  const { field, op, value } = clause;
+  if (ownKeyOf(field) === undefined) return { holds: clauseHolds(readPath(payload, field), op, value) };
+  const read = readOwnField(ctx, record, clause);
+  if (!('unknown' in read)) return { holds: clauseHolds(read.value, op, value) };
+  return { holds: false, ...(falseAnyway(clause, read.unknown) ? {} : { unknown: read.unknown }) };
 }
 
 function clauseHolds(actual: unknown, op: string, expected: unknown): boolean {
@@ -179,34 +164,39 @@ function clauseHolds(actual: unknown, op: string, expected: unknown): boolean {
   }
 }
 
+/** A clause nobody can answer, and why. */
+export interface UnknownClause {
+  readonly field: string;
+  readonly cause: UnknownCause;
+}
+
 /**
  * Does this condition hold for this occurrence?
  *
- * FAILS CLOSED on anything it cannot evaluate: an absent field, a type mismatch, a custom field that
- * does not exist. A rule whose condition cannot be answered does not fire. On an engine that writes to
- * a ledger unattended, "I could not tell" and "no" must have the same consequence.
+ * FAILS CLOSED on anything it cannot evaluate: a rule whose condition cannot be answered does not act. `unknown` tells "I could not
+ * tell" from "no": the clause without an answer that decides it. In an «all» one clause known to be false settles the question
+ * whatever the others say, in an «any» one known to be true; otherwise a clause nobody can answer leaves it open.
  */
-export function conditionHolds(
+export function askCondition(
   ctx: WorkspaceContext,
   condition: unknown,
   payload: Record<string, unknown>,
-  entity: { kind?: string | undefined; id: string },
-): boolean {
-  if (condition === null || condition === undefined) return true;
-  if (!isPlainObject(condition)) return false;
+  record: AskedRecord,
+): { readonly holds: boolean; readonly unknown: UnknownClause | null } {
+  if (condition === null || condition === undefined) return { holds: true, unknown: null };
+  if (!isPlainObject(condition)) return { holds: false, unknown: null };
 
   const clauses = (condition.all ?? condition.any) as ConditionClause[] | undefined;
-  if (!Array.isArray(clauses) || clauses.length === 0) return false;
+  if (!Array.isArray(clauses) || clauses.length === 0) return { holds: false, unknown: null };
   const needsAll = condition.all !== undefined;
-  const customCache: { values?: Record<string, unknown> } = {};
+  let unknown: UnknownClause | null = null;
 
   for (const clause of clauses) {
-    const actual = resolveField(ctx, payload, entity, clause.field, customCache);
-    const holds = clauseHolds(actual, clause.op, clause.value);
-    if (needsAll && !holds) return false;
-    if (!needsAll && holds) return true;
+    const asked = askClause(ctx, payload, record, clause);
+    if (asked.unknown !== undefined) unknown ??= { field: clause.field, cause: asked.unknown };
+    else if (asked.holds !== needsAll) return { holds: asked.holds, unknown: null };
   }
-  return needsAll;
+  return { holds: unknown === null && needsAll, unknown };
 }
 
 const WHOLE_VALUE = /^\{\{\s*([A-Za-z0-9_.]+)\s*\}\}$/;

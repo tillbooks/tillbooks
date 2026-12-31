@@ -21,6 +21,7 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { resolveRole, isRejection } from '../payments/accounts.js';
+import { payoutEntryIds } from '../settlement/payoutEntries.js';
 import { decideModel, latestModelDecisions } from '../voice/index.js';
 import type { DecideQuestion, ModelDecisionRow } from '../voice/index.js';
 import { lineBookingDate } from './bankLines.js';
@@ -68,7 +69,7 @@ export interface ModelCandidateBase {
   accounts: Map<string, AccountFacts>;
   /** Accounts that are never a candidate: bank ledgers, 1100/2000, the VAT accounts. */
   excluded: Set<string>;
-  /** Per direction, how many live `accounts` bookings touched each account. */
+  /** Per direction, how many live `accounts` bookings touched each account; a card payout counts for none (`pastBookings.ts`). */
   history: { DBIT: Map<string, number>; CRDT: Map<string, number> };
 }
 
@@ -96,13 +97,13 @@ export function modelCandidateBase(ctx: WorkspaceContext): ModelCandidateBase {
          JOIN bank_txn t ON t.workspace_id = d.workspace_id AND t.id = d.bank_txn_id
          JOIN journal_entry e ON e.workspace_id = d.workspace_id AND e.id = d.entry_id
          JOIN journal_line jl ON jl.entry_id = e.id
-        WHERE d.workspace_id = ? AND d.rowid IN (
+        WHERE d.workspace_id = ? AND d.entry_id NOT IN (SELECT value FROM json_each(?)) AND d.rowid IN (
                 SELECT rowid FROM bank_line_decision
                  WHERE workspace_id = ? AND superseded_at IS NULL AND target_kind = 'accounts'
                  ORDER BY rowid DESC LIMIT ${HISTORY_BOUND})
         GROUP BY t.credit_debit, jl.account_id`,
     )
-    .all(ctx.workspaceId, ctx.workspaceId) as { cd: string; accountId: string; n: number }[];
+    .all(ctx.workspaceId, JSON.stringify([...payoutEntryIds(ctx)]), ctx.workspaceId) as { cd: string; accountId: string; n: number }[];
   const history = { DBIT: new Map<string, number>(), CRDT: new Map<string, number>() };
   for (const c of counts) {
     if (c.cd === 'DBIT' || c.cd === 'CRDT') history[c.cd].set(c.accountId, c.n);

@@ -89,9 +89,17 @@
       "invalid_input": "Eine Eingabe der Regel war unvollständig. Es wurde nichts geändert.",
       "run_not_stuck": "Diese Ausführung ist bereits abgeschlossen. Nachholen lässt sich nur eine, die hängen geblieben ist.",
       "unreadable_action_input": "Die gespeicherten Werte dieser Ausführung sind unlesbar. Sie wurde als fehlgeschlagen abgeschlossen.",
-      "action_not_automatable": "Diese Aktion darf nicht unbeaufsichtigt laufen. Die Regel kann nicht ausgeführt werden."
+      "action_not_automatable": "Diese Aktion darf nicht unbeaufsichtigt laufen. Die Regel kann nicht ausgeführt werden.",
+      "condition_field_missing": "Die Bedingung fragt nach einem eigenen Feld, das es hier nicht gibt.",
+      "condition_field_off": "Die Bedingung fragt nach einem eigenen Feld, das archiviert oder noch ein Entwurf ist.",
+      "condition_no_contact": "Die Bedingung fragt nach dem Kontakt, und am Eintrag steht keiner.",
+      "condition_not_readable": "Was die Bedingung prüft, ist nicht mehr lesbar.",
+      "condition_option_missing": "Die Bedingung vergleicht mit einer Auswahl, die das eigene Feld nicht hat.",
+      "condition_record_missing": "Den Eintrag oder den Kontakt, nach dem die Bedingung fragt, gibt es nicht mehr.",
+      "condition_wrong_type": "Die Bedingung vergleicht das eigene Feld mit einem Wert, der nicht zu ihm passt."
     },
     "run": {
+      "proposed": "Als Vorschlag abgelegt. Gebucht oder gesendet wird erst nach der Freigabe.",
       "payload": "Gesendete Werte",
       "withheld": "Nicht sichtbar. Dafür brauchst du das Recht «{capability}».",
       "redelivered": "{n}x erneut zugestellt, ohne nochmals auszuführen",

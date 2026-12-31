@@ -5,6 +5,246 @@ All notable changes to TILL are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A pre-release such as a beta makes no
 compatibility promise yet, so back up before every upgrade.
 
+## [1.0.0-beta.11.3] - 2026-12-31
+
+A small release with repairs for the year end and for daily work, cut from 1.0.0-beta.11.2. Several of them put a wrong amount into
+the books without a message, so please upgrade before you close 2026. No database upgrade: the schema generation stays at 33.
+Nothing to switch on. TILL changes no booking you already have, so each point says what to do if yours is wrong. Below the
+repairs you find the errors that this version still has.
+
+### Fixed
+
+- **With Bezugsteuer on a foreign bill you owe the supplier the whole amount.** TILL took the tax out of an amount typed as
+  gross, which is preselected: of CHF 100.00 it booked only 92.51 for the supplier and 7.49 of tax. Now you owe 100.00 and the
+  tax of 8.10 comes on top. The same holds for expenses, on the company card or with a person's own money. A retention in per
+  cent is now taken from what you owe the supplier, without that tax.
+
+  **Bills booked before:** they are the ones with the code for Bezugsteuer that owe less than the paper asks for. Not paid yet:
+  void the bill and enter it again. Paid: reverse the payment first, then do the same. If the payment was booked from a bank
+  line, undo the booking of that line. If TILL refuses because the month of the payment is locked, leave the bill as it is.
+  Enter a second one for the missing amount, 7.49 in this example, with the same code, a date in an open month and the same day
+  of the service. For an expense claim, reverse the claim and enter it again. If it is already paid out, reverse that payment
+  first. If the month is locked because its VAT return is filed, give the new bill a date in an open month and keep the day of
+  the service. The VAT return showed too little Bezugsteuer. With the effective method and full input tax nothing is missing.
+  With a Saldosteuersatz, or if you may deduct only part of the input tax, you declared too little. If you enter the bill again
+  in an open month, the missing tax is in the return of that month. Declare it only once: there, or as a correction of the filed
+  period. **Open drafts:** the amount you typed is now what the supplier gets. If you typed more than the paper asks for, to
+  make up for the error, correct it.
+  - Auf Deutsch: **Bei einer ausländischen Rechnung mit Bezugsteuer schuldest du dem Lieferanten den ganzen Betrag.** TILL
+    rechnete die Steuer aus einem brutto eingetippten Betrag heraus, und brutto ist vorgewählt: Von CHF 100.00 buchte es nur
+    92.51 für den Lieferanten und 7.49 Steuer. Jetzt sind 100.00 geschuldet, und die Steuer von 8.10 kommt dazu. Dasselbe gilt
+    bei den Spesen, für die Firmenkarte und für privat bezahlte Beträge. Ein Rückbehalt in Prozent rechnet jetzt auf dem, was du
+    dem Lieferanten schuldest, ohne diese Steuer. **Schon gebuchte Rechnungen** erkennst du am Code für die Bezugsteuer und
+    daran, dass weniger offen war, als auf dem Papier steht. Noch nicht bezahlt: storniere die Rechnung und erfasse sie neu.
+    Bezahlt: storniere zuerst die Zahlung und mach dann dasselbe. Wurde die Zahlung auf der Bankzeile gebucht, mach die Buchung
+    dieser Zeile rückgängig. Lehnt TILL das ab, weil der Monat der Zahlung gesperrt ist, lass die Rechnung stehen. Erfasse eine
+    zweite über den fehlenden Betrag, im Beispiel 7.49, mit demselben Code, einem Datum in einem offenen Monat und demselben Tag
+    der Leistung. Eine Spesenabrechnung stornierst du und erfasst sie neu. Ist sie schon ausbezahlt, storniere zuerst die
+    Auszahlung. Ist der Monat gesperrt, weil die MWST-Abrechnung eingereicht ist, gib der neuen Rechnung ein Datum in einem
+    offenen Monat und behalte den Tag der Leistung. Die MWST-Abrechnung zeigte zu wenig Bezugsteuer. Bei der effektiven Methode
+    mit vollem Vorsteuerabzug fehlt nichts. Beim Saldosteuersatz, oder wenn du nur einen Teil der Vorsteuer abziehen darfst,
+    hast du zu wenig deklariert. Erfasst du die Rechnung in einem offenen Monat neu, steht die fehlende Steuer in der Abrechnung
+    dieses Monats. Deklariere sie nur einmal: dort oder als Korrektur der eingereichten Periode. **Offene Entwürfe:** Der
+    eingetippte Betrag ist jetzt das, was der Lieferant bekommt. Hast du wegen des Fehlers mehr eingetippt, als auf dem Papier
+    steht, korrigiere ihn.
+- **A card payout no longer teaches TILL a wrong booking.** After you booked a payout of your payment provider, TILL proposed
+  the next credit as sales with VAT, for the amount after fees. Sales and VAT were then wrong, and could count twice once the
+  provider's file was in. Payouts are no longer a pattern for the next one.
+
+  **If you accepted such a proposal,** undo the booking of that bank line and book it with the provider's file. Without a file,
+  book the sales, the fees and the VAT by hand. If the VAT return of that month is filed, TILL refuses to undo it. Then correct
+  sales, fees and VAT with an entry in an open month. Without the provider's file, TILL then proposes the next payout as sales
+  once more. Do not accept it. Book it by hand with its fees, and the proposals stop.
+  - Auf Deutsch: **Eine Kartenauszahlung bringt TILL keine falsche Buchung mehr bei.** Hattest du eine Auszahlung deines
+    Zahlungsanbieters gebucht, schlug TILL die nächste Gutschrift als Umsatz mit MWST vor, und zwar mit dem Betrag nach Abzug
+    der Gebühren. Umsatz und MWST waren dann falsch, und mit der Datei des Anbieters konnten sie doppelt zählen. Eine Auszahlung
+    dient jetzt nicht mehr als Vorlage für die nächste. Hast du einen solchen Vorschlag angenommen, mach die Buchung der
+    Bankzeile rückgängig und buche sie mit der Datei des Anbieters. Ohne Datei buchst du Umsatz, Gebühren und MWST von Hand. Ist
+    die MWST-Abrechnung dieses Monats eingereicht, lehnt TILL das Rückgängigmachen ab. Korrigiere dann Umsatz, Gebühren und MWST
+    mit einer Buchung in einem offenen Monat. Ohne Datei des Anbieters schlägt TILL die nächste Auszahlung danach noch einmal
+    als Umsatz vor. Nimm den Vorschlag nicht an. Buche sie von Hand mit den Gebühren, dann hören die Vorschläge auf.
+- **A payment run asks when a prepayment to the supplier is still open.** Before TILL makes the payment file, it names the
+  prepayments you recorded under the supplier bills. Take the bill out of the run, set the prepayment off and pay the rest, or
+  go on on purpose. An agent cannot go on for you. An advance booked only on its bank line is not covered yet, see the known
+  errors.
+
+  **If a bill was paid in full although you had recorded a prepayment,** the prepayment still stands open: ask the supplier for
+  the money back, or set it off against the next bill.
+  - Auf Deutsch: **Ein Zahlungslauf fragt nach, wenn beim Lieferanten noch eine Anzahlung offen ist.** Bevor TILL die
+    Zahlungsdatei erstellt, nennt es die Anzahlungen, die du bei den Lieferantenrechnungen erfasst hast. Nimm die Rechnung aus
+    dem Lauf, verrechne die Anzahlung und zahle den Rest, oder zahle bewusst trotzdem. Ein Agent kann das nicht für dich
+    entscheiden. Eine Anzahlung, die nur auf der Bankzeile gebucht ist, erkennt der Lauf noch nicht, siehe die bekannten Fehler.
+    Wurde eine Rechnung trotz erfasster Anzahlung voll bezahlt, steht die Anzahlung noch offen: Verlange das Geld zurück oder
+    verrechne sie mit der nächsten Rechnung.
+- **With a Saldosteuersatz, VAT you still owe never becomes income.** When a half-year was settled, a debt on 2200 from your old
+  books was booked to 3809 as if you had earned it, and a payment to the ESTV booked on 2200 became a cost. Both now go to 2201.
+  A flat rate you booked by hand on 3809 is no longer counted twice.
+
+  **If you settled a half-year with such an amount,** take the settlement back in the VAT return («Reverse the settlement») and
+  book it again. If that year is closed already, book the amount in the new year: an old debt from 3809 to 2201, a payment to
+  the ESTV from 2201 to 3809.
+  - Auf Deutsch: **Mit einem Saldosteuersatz wird geschuldete MWST nie mehr zu Ertrag.** Bei der Saldierung eines Halbjahres
+    wurde eine Schuld auf 2200 aus der alten Buchhaltung auf 3809 gebucht, als hättest du sie verdient. Eine Zahlung an die
+    ESTV, gebucht auf 2200, wurde zu Aufwand. Beides geht jetzt auf 2201. Ein von Hand auf 3809 gebuchter Saldosteuersatz zählt
+    nicht mehr doppelt. Hast du ein Halbjahr mit einem solchen Betrag saldiert, storniere die Saldierung in der MWST-Abrechnung
+    («Saldierung stornieren») und buche sie neu. Ist das Jahr schon abgeschlossen, buche den Betrag im neuen Jahr um: eine alte
+    Schuld von 3809 auf 2201, eine Zahlung an die ESTV von 2201 auf 3809.
+- **An opening on the first day of the year refuses last year's income and expenses.** They made last year's result the profit
+  of the new year. TILL now names the way: take the last day of the old year as opening date, or a list after the closing entry.
+  A migration plan is not covered yet, see the known errors.
+
+  **If you opened a year that way,** take the opening back with a Storno of the same date and book it again. If January is
+  locked because its VAT return is filed, date the Storno in an open month of the same year. Your agent can set that date, the
+  journal takes today. Then book the opening on the last day of the old year.
+  - Auf Deutsch: **Eine Eröffnung am ersten Tag des Jahres lehnt Ertrag und Aufwand des Vorjahres ab.** Sie machten das Ergebnis
+    des Vorjahres zum Gewinn des neuen Jahres. TILL nennt jetzt den Weg: Nimm den letzten Tag des alten Jahres als Datum, oder
+    eine Liste nach der Abschlussbuchung. Für einen Migrationsplan gilt das noch nicht, siehe die bekannten Fehler. Hast du ein
+    Jahr so eröffnet, nimm die Eröffnung mit einem Storno vom gleichen Datum zurück und buche sie neu. Ist der Januar gesperrt,
+    weil die MWST-Abrechnung eingereicht ist, datiere das Storno in einen offenen Monat desselben Jahres. Dein Agent kann dieses
+    Datum setzen, im Journal gilt das heutige. Buche die Eröffnung danach auf den letzten Tag des alten Jahres.
+- **A booking no longer slips into a period that is just being closed.** Two programs can have the same books open, such as TILL
+  and your agent. If one booked in the same moment as the other closed a month, marked a VAT return as filed or closed the year,
+  the booking still landed there. TILL now looks again before it writes, and refuses the booking.
+
+  **If your agent was booking while you closed a period,** look through its newest bookings in that period. Do not reverse one
+  that came too late and enter it again in an open month: that changes nothing in the closed period. If only the month is
+  closed, open it again, check the booking and close the month again. After a filed VAT return, compare TILL's return with the
+  one you filed and report a difference to the ESTV as a correction. In a closed year, late income or a late expense is missing
+  from the result that was carried forward. TILL cannot repair that for you, so ask your accountant.
+  - Auf Deutsch: **Keine Buchung rutscht mehr in eine Periode, die gerade geschlossen wird.** Zwei Programme können dieselben
+    Bücher offen haben, zum Beispiel TILL und dein Agent. Buchte eines im selben Moment, in dem das andere einen Monat schloss,
+    eine MWST-Abrechnung als eingereicht markierte oder das Jahr abschloss, landete die Buchung trotzdem dort. TILL prüft jetzt
+    vor dem Schreiben nochmals und lehnt die Buchung ab. Hat dein Agent gebucht, während du eine Periode geschlossen hast, schau
+    seine neuesten Buchungen dieser Periode durch. Storniere eine zu späte Buchung nicht, um sie in einem offenen Monat neu zu
+    erfassen: Das ändert in der geschlossenen Periode nichts. Ist nur der Monat geschlossen, öffne ihn wieder, prüfe die Buchung
+    und schliess den Monat wieder. Ist die MWST-Abrechnung eingereicht, vergleiche die Abrechnung in TILL mit der eingereichten
+    und melde der ESTV eine Differenz als Korrektur. Ist das Jahr abgeschlossen, fehlt ein zu später Ertrag oder Aufwand im
+    vorgetragenen Ergebnis. Das kann TILL nicht für dich reparieren, frag deine Treuhand.
+- **A rule that asks for an own field of the customer now reads the customer.** A condition such as «customer group is not X» on
+  an invoice never looked at the contact. So the rule also acted for the customers it should leave out. If TILL cannot answer
+  the condition, for example because the field was archived, the rule now does nothing and names the reason. A rule that acted
+  until now can therefore fail.
+
+  **If you have such a rule,** look through what it did, on the page «Automations» under «History». After the upgrade, look
+  there for «Failed». The page does not show the conditions. Your agent can list them and correct them.
+  - Auf Deutsch: **Eine Regel, die nach einem eigenen Feld des Kunden fragt, liest jetzt den Kunden.** Eine Bedingung wie
+    «Kundengruppe ist nicht X» bei einer Rechnung schaute den Kontakt nie an. So handelte die Regel auch bei den Kunden, die sie
+    auslassen sollte. Kann TILL die Bedingung nicht beantworten, zum Beispiel weil das Feld archiviert ist, macht die Regel
+    jetzt nichts und nennt den Grund. Eine Regel, die bisher handelte, kann darum fehlschlagen. Hast du eine solche Regel, schau
+    auf der Seite «Automatisierungen» unter «Verlauf» durch, was sie getan hat. Schau dort nach dem Upgrade auch nach
+    «Fehlgeschlagen». Die Bedingungen zeigt die Seite nicht. Dein Agent kann sie auflisten und korrigieren.
+- **A rule your agent set up on its own asks again when you want to be asked.** Such a rule went on booking by itself after you
+  had set the approval level back to «ask». It now files a proposal, and nothing is booked before you approve it. A rule that
+  your agent proposed and you approved counts as your own rule. It still acts by itself until you stop it on the page
+  «Automations».
+
+  **If your agent set up rules on its own,** look through what they booked since you changed the level. If a rule should act on
+  its own again, set that level to «automatic», under Agent, «Permissions».
+  - Auf Deutsch: **Eine Regel, die dein Agent selbst angelegt hat, fragt wieder, wenn du gefragt werden willst.** Eine solche
+    Regel buchte selbst weiter, nachdem du die Freigabestufe zurück auf «fragen» gestellt hattest. Jetzt legt sie einen
+    Vorschlag ab, und gebucht wird erst nach deiner Freigabe. Eine Regel, die dein Agent vorgeschlagen und die du freigegeben
+    hast, gilt als deine eigene. Sie handelt weiterhin selbst, bis du sie auf der Seite «Automatisierungen» stoppst. Hat dein
+    Agent selbst Regeln angelegt, schau durch, was sie seit der Umstellung gebucht haben. Soll eine Regel wieder selbst handeln,
+    stell diese Stufe auf «automatisch», unter Agent, «Berechtigungen».
+- **December work billed in January stays on the list of accruals.** If you let TILL propose year-end accruals for recurring
+  invoices and mandates (`recurring.year_end_accrual`), the proposal for December disappeared as soon as the January invoice was
+  issued. It now stays, also when you already booked the accrual. TILL then refuses to book the same proposal a second time. A
+  yearly invoice you issue late, in January for a year from December, is no longer proposed as billed in advance.
+  - Auf Deutsch: **Dezemberarbeit, die im Januar verrechnet wird, bleibt in der Liste der Abgrenzungen.** Schlägt TILL dir
+    Abgrenzungen für wiederkehrende Rechnungen und Mandate vor (`recurring.year_end_accrual`), verschwand der Vorschlag für den
+    Dezember, sobald die Januarrechnung ausgestellt war. Jetzt bleibt er, auch wenn du die Abgrenzung schon gebucht hast.
+    Denselben Vorschlag bucht TILL dann kein zweites Mal. Eine Jahresrechnung, die du verspätet im Januar für ein Jahr ab
+    Dezember ausstellst, gilt nicht mehr als im Voraus verrechnet.
+- **A booking moved to another VAT code moves on the return too.** If you corrected a booked bill to another code of the same
+  rate, the return kept the amount under Ziffer 400 instead of 405, or the other way round. The VAT you owe was right all the
+  time. If you filed such a period, compare Ziffer 400 and 405 with what TILL shows now.
+  - Auf Deutsch: **Eine Buchung mit neuem MWST-Code wechselt auch in der Abrechnung die Ziffer.** Hast du eine gebuchte Rechnung
+    auf einen anderen Code mit gleichem Satz korrigiert, blieb der Betrag unter Ziffer 400 statt 405 stehen, oder umgekehrt. Der
+    geschuldete Betrag stimmte immer. Hast du eine solche Periode schon eingereicht, vergleiche Ziffer 400 und 405 mit dem, was
+    TILL jetzt zeigt.
+- **TILL no longer writes a Jahresabstimmung with the figures of the whole year.** It declares only the differences. TILL now
+  refuses the file and says so: enter the differences at the ESTV by hand. A first or last VAT period that is shorter or longer
+  than usual can be written again through your agent. The button in the VAT return still refuses it.
+  - Auf Deutsch: **TILL erstellt keine Jahresabstimmung mit den Zahlen des ganzen Jahres mehr.** Sie deklariert nur die
+    Differenzen. TILL lehnt die Datei jetzt ab und sagt es: Erfasse die Differenzen bei der ESTV von Hand. Eine erste oder
+    letzte Periode, die kürzer oder länger ist als üblich, erstellt dein Agent wieder als Datei. Der Knopf in der
+    MWST-Abrechnung lehnt sie weiterhin ab.
+
+### Known errors
+
+Each was tried with an invented book. Read them before you close 2026.
+
+- **Closing the year of a sole proprietorship.** The close leaves the result on 2970 and your private account on 2850 instead of
+  moving both to 2800. Leave the year open: you can keep booking in 2027. Already closed? One entry in the new year moves both
+  to 2800.
+  - Auf Deutsch: **Jahresabschluss einer Einzelfirma.** Der Abschluss lässt das Ergebnis auf 2970 und dein Privatkonto auf 2850,
+    statt beides auf 2800 zu buchen. Lass das Jahr offen: Du kannst 2027 trotzdem weiterbuchen. Schon abgeschlossen? Eine
+    Buchung im neuen Jahr bringt beides auf 2800.
+- **A first business year longer than twelve months.** The close takes only the calendar year. The result of the earlier months
+  stays on the income and expense accounts. Do not close such a year in TILL. You can keep booking.
+  - Auf Deutsch: **Ein erstes Geschäftsjahr von mehr als zwölf Monaten.** Der Abschluss nimmt nur das Kalenderjahr. Das Ergebnis
+    der Monate davor bleibt auf den Ertrags- und Aufwandkonten. Schliess ein solches Jahr nicht in TILL ab. Du kannst
+    weiterbuchen.
+- **A VAT return marked as filed locks its months for good.** Afterwards you cannot book depreciation, accruals or a card payout
+  with sales of these months. TILL also accepts the mark, and the close of the year, before the period is over. Finish December
+  first, then mark the return as filed.
+  - Auf Deutsch: **Eine als eingereicht markierte MWST-Abrechnung sperrt ihre Monate endgültig.** Danach kannst du keine
+    Abschreibung, keine Abgrenzung und keine Kartenauszahlung mit Verkäufen dieser Monate mehr buchen. TILL nimmt die Markierung
+    und den Jahresabschluss auch an, bevor die Periode vorbei ist. Mach zuerst den Dezember fertig und markiere die Abrechnung
+    danach.
+- **Currency valuation.** It also values foreign currency bills and invoices that are already paid, and so shows a gain or loss
+  that does not exist. The list shows one total per account, not single bills. Compare it with what is still open, and do not
+  post it if it differs. You can undo a posted valuation in the year-end checklist or through your agent, but only before you
+  mark the VAT return as filed or close the year.
+  - Auf Deutsch: **Fremdwährungsbewertung.** Sie bewertet auch Lieferanten- und Kundenrechnungen in Fremdwährung, die schon
+    bezahlt sind, und zeigt so einen Gewinn oder Verlust, den es nicht gibt. Die Liste zeigt ein Total pro Konto, nicht die
+    einzelnen Rechnungen. Vergleich es mit dem, was noch offen ist, und buch nicht, wenn es abweicht. Eine gebuchte Bewertung
+    kannst du in der Checkliste zum Jahresabschluss oder über deinen Agenten stornieren, aber nur, bevor du die MWST-Abrechnung
+    als eingereicht markierst oder das Jahr abschliesst.
+- **Yearly depreciation when your business year does not begin in January.** The run charges up to 31 December, not up to the
+  end of your business year. Use the last month of your business year as the period instead, for example 2026-06.
+  - Auf Deutsch: **Jährliche Abschreibung, wenn dein Geschäftsjahr nicht im Januar beginnt.** Der Lauf rechnet bis zum 31.
+    Dezember statt bis zum Ende deines Geschäftsjahres. Nimm als Periode den letzten Monat deines Geschäftsjahres, zum Beispiel
+    2026-06.
+- **Stock valuation.** If everything is sold, the old value stays on 1200. Then book the old value from 1200 to your material
+  expense by hand. A valuation for an earlier day, posted after a later one, makes the later value wrong. Post valuations in the
+  order of their days and compare 1200 with your stock list.
+  - Auf Deutsch: **Lagerbewertung.** Ist alles verkauft, bleibt der alte Wert auf 1200. Buch den alten Wert dann von Hand von
+    1200 auf deinen Materialaufwand. Eine Bewertung für einen früheren Tag, gebucht nach einer späteren, macht den späteren Wert
+    falsch. Buch Bewertungen in der Reihenfolge ihrer Tage und vergleich 1200 mit deiner Lagerliste.
+- **Changing the VAT method.** A change without a date also recalculates returns that are still open. Let your agent enter the
+  change with its first day.
+  - Auf Deutsch: **Wechsel der MWST-Methode.** Ein Wechsel ohne Datum rechnet auch Abrechnungen neu, die noch offen sind. Lass
+    deinen Agenten den Wechsel mit seinem ersten Tag erfassen.
+- **Deliveries abroad.** TILL takes the VAT code of the item, also for a customer abroad. Change the code on the draft before
+  you issue the invoice: EXPORT0 for goods you export, AUSLAND0 for services supplied abroad.
+  - Auf Deutsch: **Lieferungen ins Ausland.** TILL nimmt den MWST-Code des Artikels, auch für Kunden im Ausland. Ändere den Code
+    im Entwurf, bevor du die Rechnung stellst: EXPORT0 für ausgeführte Ware, AUSLAND0 für Leistungen im Ausland.
+- **Joining or leaving the VAT.** TILL refuses VAT on an invoice outside your VAT period. One case slips through: you issue the
+  invoice before your first day but deliver after it, or you deliver before your last day but issue the invoice after it. This
+  VAT is in no return, and TILL does not warn. When you join, issue such invoices only from your first day on. When you leave,
+  issue them by your last day. Goods billed without VAT before you join and delivered afterwards also stay without VAT in TILL.
+  Check these invoices by hand.
+  - Auf Deutsch: **Eintritt in die MWST und Austritt.** TILL lehnt MWST auf einer Rechnung ausserhalb deiner MWST-Pflicht ab.
+    Ein Fall rutscht durch: Du stellst die Rechnung vor dem ersten Tag und lieferst danach, oder du lieferst vor dem letzten Tag
+    und stellst die Rechnung danach. Diese MWST steht in keiner Abrechnung, und TILL warnt nicht. Stell solche Rechnungen beim
+    Eintritt erst ab dem ersten Tag, beim Austritt bis zum letzten Tag. Ware, die vor dem Eintritt ohne MWST verrechnet und
+    danach geliefert wird, bleibt in TILL ebenfalls ohne MWST. Prüf diese Rechnungen von Hand.
+- **A copy of a cancelled invoice.** It loses the link to its order or project, so the same work can be billed twice. Create the
+  new invoice from the order or project instead.
+  - Auf Deutsch: **Kopie einer stornierten Rechnung.** Sie verliert die Verbindung zu Auftrag oder Projekt, und dieselbe Arbeit
+    kann zweimal verrechnet werden. Erstell die neue Rechnung aus dem Auftrag oder Projekt.
+- **An advance to a supplier that is booked only on its bank line.** The payment run does not ask about it and pays the next
+  bill in full. Before a run, look at the supplier's open credit and at account 1190. Take the bill out of the run, or pay only
+  the rest.
+  - Auf Deutsch: **Eine Anzahlung an einen Lieferanten, die nur auf der Bankzeile gebucht ist.** Der Zahlungslauf fragt nicht
+    danach und zahlt die nächste Rechnung voll. Schau vor einem Lauf auf das offene Guthaben beim Lieferanten und auf das Konto
+    1190. Nimm die Rechnung aus dem Lauf oder zahle nur den Rest.
+- **Opening through a migration plan.** It still accepts last year's income and expenses on the first day of the year. Give it a
+  balance list after the closing entry.
+  - Auf Deutsch: **Eröffnung über einen Migrationsplan.** Er nimmt Ertrag und Aufwand des Vorjahres am ersten Tag des Jahres
+    weiterhin an. Gib ihm eine Saldenliste nach der Abschlussbuchung.
+
 ## [1.0.0-beta.11.2] - 2026-12-30
 
 A small release with two repairs, cut from 1.0.0-beta.11.1. Please upgrade: the first error can lose bookings,

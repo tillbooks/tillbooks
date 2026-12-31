@@ -17,6 +17,7 @@
       "bill_on_hold": "Eine gewählte Rechnung ist gesperrt. Gib sie frei oder nimm das Häkchen weg.",
       "direct_debit_supplier": "Dieser Lieferant zieht per Lastschrift ein. Die Rechnung gehört in keinen Lauf.",
       "vendor_on_hold": "Für diesen Lieferanten gilt eine Zahlungssperre.",
+      "prepayment_open": "Offene Anzahlung an {prepaid}. Dieser Lauf rechnet sie nicht an. Nimm die Rechnung aus dem Lauf und kläre zuerst die Anzahlung, zum Beispiel mit einer Verrechnung.",
       "iban_change_pending": "Die IBAN des Lieferanten wurde geändert und wartet auf deine Bestätigung.",
       "iban_unconfirmed": "Die IBAN des Lieferanten ist noch nicht bestätigt.",
       "invalid_amount": "Der Betrag muss über 0 und höchstens der offene Betrag sein.",
@@ -160,6 +161,7 @@
       "newIban": "neue IBAN",
       "partial": "Teilzahlung",
       "release": "Lauf freigeben",
+      "payBeside": "Trotzdem bezahlen",
       "skonto": "Skonto {amount}"
     },
     "discard": {

@@ -55,6 +55,7 @@
       "unbalanced": "Soll und Haben gehen um {difference} auseinander. Wähle ein Differenzkonto oder korrigiere die Beträge.",
       "opening_balance_already_set": "Für dieses Geschäftsjahr steht schon eine Eröffnungsbilanz.",
       "account_already_has_balance": "Diese Konten haben am Stichtag schon einen Saldo: {account}.",
+      "opening_carries_result": "Aufwand und Ertrag gehören ins alte Jahr. Wähle den Stichtag {lastDay} oder eine Saldenliste nach dem Abschluss.",
       "carried_forward": "Das Vorjahr ist abgeschlossen. Dieses Jahr eröffnet mit der vorgetragenen Schlussbilanz.",
       "carried_position_unbalanced": "Die vorgetragene Schlussbilanz geht nicht auf. Schliesse zuerst das Vorjahr ab.",
       "duplicate_account": "Das Konto {account} steht zweimal in der Liste.",

@@ -32,6 +32,7 @@ import { resolveFxRate, baseCurrencyOf } from '../fx/rates.js';
 import { convertMinor, parseRate } from '../fx/rateMath.js';
 import { entryValueMinor } from '../time/time.js';
 import { dayStartUtc, throughDayUtc, workDayOf } from '../time/day.js';
+import { paidHoldsTax } from '../vat/applyVat.js';
 import type { CostingBasis } from './enums.js';
 
 /** The time statuses a slice reads: approved and later (B03's default), or every status (`open`). */
@@ -142,6 +143,7 @@ export interface ClaimLineRow {
   description: string | null;
   amount_base_minor: number;
   tax_base_minor: number | null;
+  tax_code: string | null;
   posted_entry_id: string;
   /** The line's base net: what the posting booked to the expense account. */
   netBaseMinor: number;
@@ -465,7 +467,7 @@ function claimLineRows(ctx: WorkspaceContext, projectId: string, asOf: string | 
   const rows = ctx.store.db
     .prepare(
       `SELECT l.id, l.claim_id, l.expense_date, l.category, l.description, l.amount_base_minor, l.tax_base_minor,
-              c.posted_entry_id
+              l.tax_code, c.posted_entry_id
          FROM expense_line l
          JOIN expense_claim c ON c.id = l.claim_id AND c.workspace_id = l.workspace_id
         WHERE l.workspace_id = ? AND l.project_id = ?
@@ -473,7 +475,20 @@ function claimLineRows(ctx: WorkspaceContext, projectId: string, asOf: string | 
         ORDER BY l.expense_date, l.id`,
     )
     .all(...params) as Omit<ClaimLineRow, 'netBaseMinor'>[];
-  return rows.map((row) => ({ ...row, netBaseMinor: row.tax_base_minor ?? row.amount_base_minor }));
+  return rows.map((row) => ({ ...row, netBaseMinor: bookedWhole(ctx, row) ? row.amount_base_minor : (row.tax_base_minor ?? row.amount_base_minor) }));
+}
+
+/**
+ * A Bezugsteuer line captured until 1.0.0-beta.11.2 holds a net with the tax taken out, and it is frozen once submitted. Approved
+ * since, its whole amount went to the expense account. The posted entry says which of the two was booked.
+ */
+function bookedWhole(ctx: WorkspaceContext, row: Omit<ClaimLineRow, 'netBaseMinor'>): boolean {
+  if (row.tax_code === null || row.tax_base_minor === null || row.tax_base_minor === row.amount_base_minor || paidHoldsTax(ctx, row.tax_code)) return false;
+  return (
+    ctx.store.db
+      .prepare('SELECT 1 FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id WHERE e.workspace_id = ? AND e.id = ? AND l.tax_code = ? AND ABS(l.tax_base_minor) = ? LIMIT 1')
+      .get(ctx.workspaceId, row.posted_entry_id, row.tax_code, row.amount_base_minor) !== undefined
+  );
 }
 
 /**

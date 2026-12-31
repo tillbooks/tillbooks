@@ -179,6 +179,9 @@ export interface BillableLine {
   amountBaseMinor: number;
 }
 
+/** A line's amount less the tax inside it. Where the whole amount is the base (Bezugsteuer) none is inside: it is owed on top. */
+const NET_OF_LINE = 'l.amount_base_minor - CASE WHEN l.tax_base_minor = l.amount_base_minor THEN 0 ELSE COALESCE(l.tax_amount_minor, 0) END';
+
 /**
  * sp-use-billable, sp-use-project-cost: the lines of APPROVED or paid claims marked billable on a project (or
  * on every project when none is named), not yet on an invoice. A draft or a reversed claim is no cost.
@@ -195,7 +198,7 @@ export function billableExpenseLines(ctx: WorkspaceContext, input: { projectId?:
     .prepare(
       `SELECT l.id AS lineId, l.claim_id AS claimId, c.employee_id AS employeeId, l.project_id AS projectId, l.expense_date AS expenseDate,
               l.category AS category, l.description AS description, l.merchant AS merchant,
-              l.amount_base_minor - COALESCE(l.tax_amount_minor, 0) AS netBaseMinor, l.amount_base_minor AS amountBaseMinor
+              ${NET_OF_LINE} AS netBaseMinor, l.amount_base_minor AS amountBaseMinor
          FROM expense_line l JOIN expense_claim c ON c.id = l.claim_id AND c.workspace_id = l.workspace_id
         WHERE ${clauses.join(' AND ')}
         ORDER BY l.expense_date, l.id`,
@@ -207,7 +210,7 @@ export function billableExpenseLines(ctx: WorkspaceContext, input: { projectId?:
 export function projectExpenseCost(ctx: WorkspaceContext, projectId: string): number {
   const row = ctx.store.db
     .prepare(
-      `SELECT COALESCE(SUM(l.amount_base_minor - COALESCE(l.tax_amount_minor, 0)), 0) AS net
+      `SELECT COALESCE(SUM(${NET_OF_LINE}), 0) AS net
          FROM expense_line l JOIN expense_claim c ON c.id = l.claim_id AND c.workspace_id = l.workspace_id
         WHERE l.workspace_id = ? AND l.project_id = ? AND c.status IN ('approved', 'reimbursed') AND (l.lohnausweis_class IS NULL OR l.lohnausweis_class <> 'salary')`,
     )

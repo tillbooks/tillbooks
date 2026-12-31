@@ -21,6 +21,7 @@
  * diagnostics entry (the `emitAutomationEvents` posture).
  */
 
+import { seenPrepaymentIdsRefusal } from '../core/banking/pain001.js';
 import { createHash } from 'node:crypto';
 import { ok, err } from '../core/result.js';
 import type { Result } from '../core/result.js';
@@ -466,6 +467,15 @@ function planGoverned(deps: ApiDeps, action: ActionDef, input: ActionInput): Gov
     const refused = err('human_only', { field: 'bookAgain', reason: 'only a person confirms a second booking of a receipt; an agent proposes it' });
     record(deps, workspaceId, {
       verb: action.name, kind: action.kind, input, mode: 'deny', reason: 'human_only', result: refused, durationMs: Date.now() - started,
+    });
+    return { done: refused };
+  }
+  // A47: only a PERSON says that a bill is paid beside an open Anzahlung; the same place and shape, so no Vorschlag
+  // carries the answer to a question nobody asked its approver.
+  if (action.kind === 'write' && input.seenPrepaymentIds !== undefined) {
+    const refused = seenPrepaymentIdsRefusal();
+    record(deps, workspaceId, {
+      verb: action.name, kind: action.kind, input, mode: 'deny', reason: 'person_only', result: refused, durationMs: Date.now() - started,
     });
     return { done: refused };
   }

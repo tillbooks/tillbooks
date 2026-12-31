@@ -84,6 +84,8 @@ const WRITE = 'an INSERT: the row is written naming the contact the caller resol
 
 /** The sites that may read the raw id, each with why. */
 const ALLOWED = {
+  'core/automation/ownFields.ts#CONTACT_ROUTES#counterparty_id': 'where a condition finds the contact of a record: `contactOf` follows the merge from there (`livingContact`)',
+  'core/automation/ownFields.ts#CONTACT_ROUTES#vendor_bill.contact_id': 'where a condition finds the contact of a record: `contactOf` follows the merge from there (`livingContact`)',
   'core/payments/schema.ts#PAYMENT_SCHEMA_SQL#counterparty_id': DDL,
   'core/banking/pain001Schema.ts#PAIN001_SCHEMA_SQL#vendor_id': DDL,
   'core/banking/pain001Schema.ts#PAIN001_SCHEMA_SQL#vendor_bill.contact_id': DDL,

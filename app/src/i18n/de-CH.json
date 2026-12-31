@@ -454,6 +454,7 @@
     }
   },
   "errors": {
+    "prepayment_open": "Eine Anzahlung an den Lieferanten ist noch offen, und dieser Zahlungslauf rechnet sie nicht an. Prüfe sie und erstelle die Datei dann unter Zahlungen an Kreditoren.",
     "report_this": "Diesen Fehler melden",
     "invalid_input": "Eine Eingabe war ungültig. Bitte prüfe die Felder und versuche es erneut.",
     "account_in_use": "Dieses Bankkonto wird verwendet, darum ist diese Änderung nicht möglich: Ein Eröffnungssaldo ist darauf gebucht, oder ein Zahlungslauf im Entwurf oder generiert (noch nicht bezahlt) nennt seine IBAN. Hat sich die IBAN wirklich geändert, verwirf diesen Zahlungslauf oder markiere ihn zuerst als bezahlt. Es wurde nichts geändert.",

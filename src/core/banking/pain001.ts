@@ -77,6 +77,7 @@ import { applySavedView } from '../customization/views.js';
 import { REFERENCE_MAX_LEN, compactReference, isBlankName, mintFrozenReference, referenceTakenIn } from './pain001Refs.js';
 // D236 Einkauf (match slice, ek-use-pay-gate): the match mark in the run and the hold of purchasing.match_pay_gate.
 import { matchPayGate, matchHoldRefusal } from '../procurement/threeWayMatch.js';
+import { prepaymentsPaidOver } from '../purchase/prepaymentPaidOver.js';
 import { getSetting } from '../settings/settings.js';
 import { isGovernedSeat, samePerson } from '../access/capability.js';
 import { nextBankingDay, settlementSystemFor, isBankingDay } from './bankingCalendar.js';
@@ -1749,7 +1750,33 @@ export function validatePain001(xml: string): Result {
 
 export interface GeneratePain001Input {
   batchId: string;
+  /** The open Anzahlungen a person saw (`prepayment_open`) and pays the bills of this run beside, by their ids. */
+  seenPrepaymentIds?: string[];
   idempotencyKey: string;
+}
+
+/** A governed seat never answers the question for a person: refused before anything is drafted (`agent-gate.ts`) and here. */
+export const seenPrepaymentIdsRefusal = (): Err =>
+  err('person_only', { field: 'seenPrepaymentIds', reason: 'a person pays a bill beside an open Anzahlung; an agent may take the bill out of the run or set the Anzahlung off' });
+
+/**
+ * A47, an error repair: a run that pays a bill although an Anzahlung to its supplier stands open pays that money twice. It
+ * is asked where the money leaves TILL, at the first file, so it holds for every way a run is made and for an Anzahlung
+ * recorded after the run. A person who saw it goes on; an agent never says that for them.
+ */
+function prepaymentsNotSeen(ctx: WorkspaceContext, batchId: string, seen: readonly string[]): { refusal: Err | null; paidBeside: boolean } {
+  const paidOver = prepaymentsPaidOver(ctx, readBatchItems(ctx, batchId).map((it) => ({ vendorBillId: it.vendor_bill_id, amountMinor: it.amount_minor, skontoMinor: it.skonto_minor ?? 0 })));
+  const bills = paidOver.filter((b) => b.prepayments.some((p) => !seen.includes(p.supplierPrepaymentId)));
+  if (bills.length === 0) return { refusal: null, paidBeside: paidOver.length > 0 };
+  return {
+    paidBeside: false,
+    refusal: err('prepayment_open', {
+      batchId,
+      bills,
+      prepaymentIds: [...new Set(paidOver.flatMap((b) => b.prepayments.map((p) => p.supplierPrepaymentId)))],
+      hint: 'money to this supplier may already have left: take the bill out of the run (remove_payment_batch_item) and set the Anzahlung off (apply_supplier_prepayment; one in another currency than the bill cannot be set off), then pay the rest; a person who pays the bill all the same passes seenPrepaymentIds with these prepaymentIds',
+    }),
+  };
 }
 
 /**
@@ -1760,6 +1787,11 @@ export interface GeneratePain001Input {
 export function generatePain001(ctx: WorkspaceContext, input: GeneratePain001Input): Result {
   const guard = requireString(input.batchId, 'batchId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
+  const seenPrepaymentIds = input.seenPrepaymentIds;
+  if (seenPrepaymentIds !== undefined) {
+    if (!Array.isArray(seenPrepaymentIds) || seenPrepaymentIds.some((x) => typeof x !== 'string')) return err('invalid_input', { field: 'seenPrepaymentIds' });
+    if (isGovernedSeat(ctx.store, ctx.actor)) return seenPrepaymentIdsRefusal();
+  }
 
   const scopedKey = JSON.stringify(['generate_pain001', input.batchId, input.idempotencyKey]);
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'generate_pain001');
@@ -1791,6 +1823,8 @@ export function generatePain001(ctx: WorkspaceContext, input: GeneratePain001Inp
       hint: 'a person releases this run first (release_payment_batch)',
     });
   }
+  const beside = batch.status === 'draft' ? prepaymentsNotSeen(ctx, batch.id, seenPrepaymentIds ?? []) : { refusal: null, paidBeside: false };
+  if (beside.refusal !== null) return beside.refusal;
   const checked = frozenBatch(batch, items);
   if ('refused' in checked) return checked.refused;
   const { frozen } = checked;
@@ -1811,6 +1845,7 @@ export function generatePain001(ctx: WorkspaceContext, input: GeneratePain001Inp
         )
         .run(built.ctrlSumMinor, built.nbOfTxs, ctx.clock.now(), ctx.workspaceId, batch.id);
       ctx.audit.record({ entityKind: 'payment_batch', entityId: batch.id, action: 'update', actor: ctx.actor, at: ctx.clock.now() });
+      if (beside.paidBeside) ctx.audit.record({ entityKind: 'payment_batch', entityId: batch.id, action: 'paid_beside_prepayment', actor: ctx.actor, at: ctx.clock.now() });
     }
     return ok({
       batchId: batch.id,

@@ -54,6 +54,7 @@ import {
   type PlannedFlowView,
   type SkontoTermView,
 } from './planning-model';
+import { payErrorMessage, prepaymentsRead } from './runFile';
 
 function newKey(): string {
   return crypto.randomUUID();
@@ -113,6 +114,7 @@ export function PaymentPlanning() {
   const [downloads, setDownloads] = useState<Record<string, { filename: string; base64: string }>>({});
   const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [generateError, setGenerateError] = useState<Err | null>(null);
+  const prepaidSeen = prepaymentsRead(generateError);
 
   const [skontoFor, setSkontoFor] = useState<PlanLine | null>(null);
   const [skontoScope, setSkontoScope] = useState<'vendor' | 'bill'>('vendor');
@@ -195,6 +197,7 @@ export function PaymentPlanning() {
     setProposing(true);
     setProposeError(null);
     setDraftError(null);
+    setGenerateError(null);
     const res = await client.call('liquidity_plan_propose', {
       workspaceId,
       floorMinor: floor,
@@ -217,6 +220,7 @@ export function PaymentPlanning() {
     if (workspaceId === null || plan === null || accountRef.current === '') return;
     setDrafting(true);
     setDraftError(null);
+    setGenerateError(null);
     const res = await client.call('liquidity_plan_draft_batches', {
       workspaceId,
       planId: plan.id,
@@ -232,11 +236,11 @@ export function PaymentPlanning() {
   }, [client, workspaceId, plan]);
 
   const generate = useCallback(
-    async (batchId: string) => {
+    async (batchId: string, seenPrepaymentIds: string[] | null = null) => {
       if (workspaceId === null) return;
       setGeneratingId(batchId);
       setGenerateError(null);
-      const res = await client.call('generate_pain001', { workspaceId, batchId, idempotencyKey: newKey() });
+      const res = await client.call('generate_pain001', { workspaceId, batchId, ...(seenPrepaymentIds === null ? {} : { seenPrepaymentIds }), idempotencyKey: newKey() });
       setGeneratingId(null);
       if (isErr(res.body)) {
         setGenerateError(res.body);
@@ -757,7 +761,14 @@ export function PaymentPlanning() {
                   </ul>
                 </>
               )}
-              {generateError !== null && <ErrorBanner error={generateError} />}
+              {generateError !== null && (prepaidSeen === null ? <ErrorBanner error={generateError} /> : <ErrorBanner error={generateError} message={payErrorMessage(t, generateError)} />)}
+              {prepaidSeen !== null && typeof generateError?.batchId === 'string' && (
+                <p className="pay-cp-suggest">
+                  <button type="button" className="btn btn--secondary btn--sm" disabled={!canPay || generatingId !== null} onClick={() => void generate(generateError.batchId as string, prepaidSeen)}>
+                    {t('pay.runs.payBeside')}
+                  </button>
+                </p>
+              )}
               <p className="pay-cp-transmit-note">{t('pay.transmitNote.manual')}</p>
             </div>
           )}

@@ -51,6 +51,7 @@ export {
   parseCapabilities,
   resolveCapabilities,
   isGovernedSeat,
+  isMachineSeat,
 } from './capability.js';
 export type { MemberBinding } from './capability.js';
 

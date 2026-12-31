@@ -440,9 +440,8 @@ function bookedVatByEntry(
  * `Math.floor` on a negative exact still yields a fraction in [0, 1), so the remainder stays
  * non-negative and the distribution loop is unchanged.
  *
- * When the weights cancel exactly (`sum === 0`) there is no proportion to allocate by. Every part is
- * zero, which is right whenever `total` is zero too and is otherwise reported as DRIFT by the 2200
- * reconciliation rather than papered over with a guess.
+ * When the weights cancel exactly (`sum === 0`) there is no proportion to allocate by, and every part here is zero:
+ * `francTaxPerLine` catches that case, and one that nearly cancels.
  */
 function allocateByLargestRemainder(total: number, weights: number[]): number[] {
   const sum = weights.reduce((a, b) => a + b, 0);
@@ -460,6 +459,34 @@ function allocateByLargestRemainder(total: number, weights: number[]): number[] 
     remainder -= 1;
   }
   return out;
+}
+
+/** The franc tax of one side of an entry, line by line: `lines` are its tagged lines on that side, `total` what it booked. */
+function francTaxPerLine(total: number, lines: readonly { row: TaggedRow; txTax: number }[]): number[] {
+  const weights = lines.map((l) => l.txTax);
+  const shared = allocateByLargestRemainder(total, weights);
+  if (!weights.some((w) => w < 0) || !weights.some((w) => w > 0)) return shared;
+
+  // Lines of both signs. A correction that moves a bill from one code to another holds -81.00 and +81.00: the two cancel, so a
+  // share of their sum says nothing, and Ziffer 400 kept what belongs on 405. Each line's own tax in francs, at the rate the
+  // line itself was converted with, is known without the sum. The shares stand wherever they agree with it to the Rappen of
+  // rounding, so no return that was right moves.
+  const own = lines.map(({ row, txTax }) => {
+    const moved = row.debit_minor - row.credit_minor;
+    return moved === 0 ? txTax : (txTax * (row.base_debit_minor - row.base_credit_minor)) / moved;
+  });
+  if (shared.every((part, i) => Math.abs(part - (own[i] as number)) <= 1)) return shared;
+
+  // Half a Rappen goes away from zero on both signs, as the ledger rounds a debit and a credit alike.
+  const parts = own.map((x) => Math.sign(x) * Math.round(Math.abs(x)));
+  const rest = total - parts.reduce((a, b) => a + b, 0);
+  // In the book's own currency nothing is rounded. In another one each line can be off by a Rappen, never by more: a larger
+  // rest is VAT booked beside the codes, which the 2200 reconciliation reports and no line may absorb.
+  const converted = own.some((x, i) => x !== weights[i]);
+  if (Math.abs(rest) > (converted ? parts.length : 0)) return shared;
+  const largest = parts.reduce((best, part, i) => (Math.abs(part) > Math.abs(parts[best] as number) ? i : best), 0);
+  parts[largest] = (parts[largest] as number) + rest;
+  return parts;
 }
 
 /**
@@ -656,7 +683,7 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     // SIGNED weights, never absolute ones: a credit-note or rebate leg inside the same entry carries
     // negative tax, and its sign has to survive into the Ziffer it reports on.
     const outs = list.filter((r) => OUTPUT_KINDS.has(r.kind));
-    const outAlloc = allocateByLargestRemainder(bookedEntry.output, outs.map((r) => r.txTax));
+    const outAlloc = francTaxPerLine(bookedEntry.output, outs);
     outs.forEach((r, i) => {
       r.francTax = outAlloc[i] as number;
     });
@@ -671,7 +698,7 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     // the booked input movement is zero regardless, because no 1170/1171 leg is written. Removing it
     // would be behaviour-identical and would leave the deduction rule expressed nowhere.
     const ins = list.filter((r) => INPUT_KINDS.has(r.kind) && r.deductible);
-    const inAlloc = allocateByLargestRemainder(bookedEntry.input, ins.map((r) => r.txTax));
+    const inAlloc = francTaxPerLine(bookedEntry.input, ins);
     ins.forEach((r, i) => {
       francInput.set(r, inAlloc[i] as number);
     });

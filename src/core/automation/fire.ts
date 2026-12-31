@@ -46,8 +46,10 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { automationEventDef, eventsEmittedBy, readPath } from './events.js';
-import { conditionHolds, resolveTemplate } from './condition.js';
+import { askCondition, resolveTemplate } from './condition.js';
 import { isNotAutomatable, notAutomatableInput } from './denylist.js';
+import { fileInstead, filedLevel, hasActed, levelThatAsks } from './dialAsks.js';
+import { conditionCode } from './ownFields.js';
 
 /** The run statuses (§H-ENUM). `running` is the claim; the other five are terminal. */
 export const RUN_STATUSES: readonly string[] = [
@@ -355,12 +357,22 @@ export function evaluateAndFire(
     condition = JSON.parse(rule.condition) as unknown;
   } catch {
     // A stored condition that will not parse cannot be answered, and an unanswerable condition fails
-    // CLOSED (see `conditionHolds`). Recorded rather than skipped so it is visible in the Verlauf.
+    // CLOSED (see `askCondition`). Recorded rather than skipped so it is visible in the Verlauf.
     recordWithoutFiring(ctx, rule, ev.eventRef, 'skipped_condition');
     return 'skipped';
   }
 
-  if (!conditionHolds(ctx, condition, ev.payload, { kind: ev.entityKind, id: ev.entityId })) {
+  const asked = askCondition(ctx, condition, ev.payload, { kind: ev.entityKind, id: ev.entityId, author: rule.created_by });
+  // A clause on an own field nobody can answer: not a no, and never a yes. The run fails by the reason and names the field where the
+  // resolved input would stand (nothing was sent), so the Verlauf shows both.
+  if (asked.unknown !== null) {
+    const { field, cause } = asked.unknown;
+    const runId = claimRun(ctx, rule, ev.eventRef, { stoppedBy: { field, cause } });
+    if (runId === undefined) return 'already_accounted';
+    settleRun(ctx, runId, 'failed', conditionCode(cause));
+    return 'refused';
+  }
+  if (!asked.holds) {
     recordWithoutFiring(ctx, rule, ev.eventRef, 'skipped_condition');
     return 'skipped';
   }
@@ -402,7 +414,8 @@ export function evaluateAndFire(
   frame.fired.add(rule.id);
   let result: Result;
   try {
-    result = invoke(rule.action_tool, resolved, rule.created_by);
+    const level = levelThatAsks(ctx, rule.created_by, rule.action_tool, resolved);
+    result = level === undefined ? invoke(rule.action_tool, resolved, rule.created_by) : fileInstead(ctx, rule.created_by, rule.action_tool, resolved, level);
   } catch (e) {
     result = { ok: false, error: 'unexpected_error', message: e instanceof Error ? e.message : String(e) };
   } finally {
@@ -538,7 +551,10 @@ export function retryAutomationRun(
 
     let result: Result;
     try {
-      result = invoke(row.action_tool, resolved, row.actor);
+      // The level as it stands now, for a run that hung before it acted; one that had acted is only finished, from the verb's own memo.
+      // One that had filed its Vorschlag stays with it, whatever the level is by now: a person may have declined it.
+      const level = hasActed(ctx, row.action_tool, resolved.idempotencyKey) ? undefined : filedLevel(ctx, row.action_tool, resolved.idempotencyKey) ?? levelThatAsks(ctx, row.actor, row.action_tool, resolved);
+      result = level === undefined ? invoke(row.action_tool, resolved, row.actor) : fileInstead(ctx, row.actor, row.action_tool, resolved, level);
     } catch (e) {
       result = { ok: false, error: 'unexpected_error', message: e instanceof Error ? e.message : String(e) };
     }

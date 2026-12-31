@@ -105,6 +105,31 @@ export function prepaymentAppliedToBill(ctx: WorkspaceContext, vendorBillId: str
   return row.n;
 }
 
+export interface OpenPrepayment {
+  readonly supplierPrepaymentId: string;
+  readonly date: string;
+  readonly openMinor: number;
+  readonly currency: string;
+  readonly purchaseOrderId: string | null;
+}
+
+/** The Anzahlungen to one supplier that still stand open, the oldest first. Contacts merged into one are one supplier. */
+export function openPrepaymentsOfVendor(ctx: WorkspaceContext, contactId: string): OpenPrepayment[] {
+  const identity = mergeIdentityRows(ctx, resolveContactRef(ctx, contactId)?.id ?? contactId);
+  const rows = ctx.store.db
+    .prepare("SELECT * FROM supplier_prepayment WHERE workspace_id = ? AND status = 'posted' AND contact_id IN (SELECT value FROM json_each(?)) ORDER BY prepayment_date, rowid")
+    .all(ctx.workspaceId, JSON.stringify(identity)) as PrepaymentRow[];
+  return rows
+    .map((row) => ({
+      supplierPrepaymentId: row.id,
+      date: row.prepayment_date,
+      openMinor: row.amount_minor - liveSum(ctx, 'supplier_prepayment_application', row.id) - liveSum(ctx, 'supplier_prepayment_refund', row.id),
+      currency: row.currency,
+      purchaseOrderId: row.purchase_order_id,
+    }))
+    .filter((p) => p.openMinor > 0);
+}
+
 function view(ctx: WorkspaceContext, row: PrepaymentRow): Record<string, unknown> {
   const party = resolveContactRef(ctx, row.contact_id);
   const applied = liveSum(ctx, 'supplier_prepayment_application', row.id);

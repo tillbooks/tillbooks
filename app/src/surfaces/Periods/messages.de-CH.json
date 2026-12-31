@@ -249,6 +249,7 @@
       "resume": "Fortgesetzt",
       "none": "Keine Änderung",
       "prepayment_applied": "Anzahlung verrechnet",
+      "paid_beside_prepayment": "Zahlungsdatei trotz offener Anzahlung erstellt",
       "credit_applied": "Gutschrift verrechnet",
       "refund": "Zurückerstattet",
       "update_reference": "Referenz geändert",

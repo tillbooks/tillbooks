@@ -211,6 +211,10 @@ export function explainPermission(ctx: WorkspaceContext, getAction: (name: strin
   if (governed && action.kind === 'write' && !noTenant && args.bookAgain !== undefined && args.bookAgain !== false) {
     return answer('refuse', 'human_only', { capabilities, field: 'bookAgain' }, [{ who: 'a person', what: 'only a person confirms a second booking of a receipt' }]);
   }
+  // A47: nor does an agent answer for a person that a bill is paid beside an open Anzahlung.
+  if (governed && action.kind === 'write' && !noTenant && args.seenPrepaymentIds !== undefined) {
+    return answer('refuse', 'person_only', { capabilities, field: 'seenPrepaymentIds' }, [{ who: 'a person', what: 'only a person pays a bill beside an open Anzahlung' }]);
+  }
   // D213 (R13): with `agent.require_preview_digest` on, a paired commit without the preview's digest is refused,
   // run now or drafted (`preview-digest.ts`). The stale check itself needs the recompute, so it is not predicted.
   const pair = governed && action.kind === 'write' ? pairForCommit(verb) : undefined;

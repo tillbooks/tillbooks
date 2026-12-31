@@ -89,9 +89,17 @@
       "invalid_input": "A rule input was incomplete. Nothing was changed.",
       "run_not_stuck": "This run has already finished. Only a run that got stuck can be finished by hand.",
       "unreadable_action_input": "The stored values for this run cannot be read. It has been closed as failed.",
-      "action_not_automatable": "This action must not run unattended. The rule cannot fire."
+      "action_not_automatable": "This action must not run unattended. The rule cannot fire.",
+      "condition_field_missing": "The condition asks for an own field that does not exist here.",
+      "condition_field_off": "The condition asks for an own field that is archived or still a draft.",
+      "condition_no_contact": "The condition asks about the contact, and the record has none.",
+      "condition_not_readable": "What the condition checks can no longer be read.",
+      "condition_option_missing": "The condition compares with a choice the own field does not have.",
+      "condition_record_missing": "The record or the contact the condition asks about is gone.",
+      "condition_wrong_type": "The condition compares the own field with a value that does not fit it."
     },
     "run": {
+      "proposed": "Filed as a proposal. Nothing is posted or sent until it is approved.",
       "payload": "Values sent",
       "withheld": "Not shown. This needs the \"{capability}\" right.",
       "redelivered": "delivered again {n}x, without running again",

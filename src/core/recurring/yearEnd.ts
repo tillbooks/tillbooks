@@ -8,9 +8,12 @@
  *  - A Serie invoice ISSUED with a period that runs past the closing date: the part after the date was billed ahead
  *    and is next year's revenue, `deferred_income` (Dr revenue / Cr 2300), per revenue account the issued lines
  *    booked (`document_line.revenue_account_id`, stamped at issue).
- *  - A Serie billed in arrears whose period ended on or before the closing date and is not billed yet, and an ENDED
- *    Mandat period whose fee is not on a posted invoice: earned this year, invoiced next, `accrued_income`
- *    (Dr 1300 / Cr revenue).
+ *  - A Serie billed in arrears whose period ended on or before the closing date and is not billed by then, and an
+ *    ENDED Mandat period whose fee is not on an invoice booked by then: earned this year, invoiced next,
+ *    `accrued_income` (Dr 1300 / Cr revenue). An invoice booked after the closing date is what makes the year need
+ *    this proposal, so it never takes it away: every invoice is read as it stood at the closing date.
+ *  - A Serie invoice booked after the closing date for time before it (a late run, any timing): the part up to the
+ *    date is `accrued_income` too. Nothing of it is deferred, because its revenue is not in the year.
  *
  * The share is by WHOLE MONTHS (days for a day-based Serie) until the structured line period (D244) gives a day
  * share; each proposal says which (`basis`). A foreign-currency document or Mandat is listed under `skipped`:
@@ -102,12 +105,22 @@ function itemAccountNumber(ctx: WorkspaceContext, itemId: string | null | undefi
   return mandateRevenueAccount(ctx);
 }
 
-function isPosted(ctx: WorkspaceContext, documentId: string | null): boolean {
-  if (documentId === null) return false;
+/**
+ * Where an invoice stood at the closing date: `booked` by then (one cancelled later was still booked at it), `later`
+ * when its entry is dated after it, else `open` (a draft), or `gone` when it is cancelled and brings no revenue.
+ */
+function stoodAt(ctx: WorkspaceContext, documentId: string | null, closingDate: string): 'booked' | 'later' | 'open' | 'gone' {
   const row = ctx.store.db
-    .prepare("SELECT posted_entry_id, status FROM document WHERE workspace_id = ? AND id = ?")
-    .get(ctx.workspaceId, documentId) as { posted_entry_id: string | null; status: string } | undefined;
-  return row !== undefined && row.posted_entry_id !== null && row.status !== 'cancelled';
+    .prepare(
+      `SELECT d.status, e.date,
+              (SELECT MIN(r.date) FROM journal_entry r WHERE r.workspace_id = d.workspace_id AND r.reverses_entry_id = d.posted_entry_id) AS undone
+         FROM document d LEFT JOIN journal_entry e ON e.workspace_id = d.workspace_id AND e.id = d.posted_entry_id
+        WHERE d.workspace_id = ? AND d.id = ?`,
+    )
+    .get(ctx.workspaceId, documentId) as { status: string; date: string | null; undone: string | null } | undefined;
+  if (row === undefined) return 'gone';
+  if (row.status === 'cancelled') return row.date !== null && row.date <= closingDate && row.undone !== null && row.undone > closingDate ? 'booked' : 'gone';
+  return row.date === null ? 'open' : row.date <= closingDate ? 'booked' : 'later';
 }
 
 export function recurringYearEndAccruals(ctx: WorkspaceContext, input: { closingDate?: unknown }): Result<YearEndAccrualsOk> {
@@ -149,7 +162,7 @@ export function recurringYearEndAccruals(ctx: WorkspaceContext, input: { closing
   // takes the invoice's first period (the invoice-level share it always had).
   const runs = ctx.store.db
     .prepare(
-      `SELECT r.schedule_id, r.period_key, r.document_id, s.name, d.number, d.currency
+      `SELECT r.schedule_id, r.period_key, r.document_id, s.name, s.billing_timing, d.number, d.currency
          FROM recurring_run_log r
          JOIN recurring_schedule s ON s.workspace_id = r.workspace_id AND s.id = r.schedule_id
          JOIN document d ON d.workspace_id = r.workspace_id AND d.id = r.document_id
@@ -157,27 +170,34 @@ export function recurringYearEndAccruals(ctx: WorkspaceContext, input: { closing
           AND r.document_id IN (SELECT r0.document_id FROM recurring_run_log r0 WHERE r0.workspace_id = r.workspace_id AND r0.period_key <= ?)
         ORDER BY r.schedule_id, r.period_key`,
     )
-    .all(ctx.workspaceId, closingDate) as { schedule_id: string; period_key: string; document_id: string; name: string | null; number: string | null; currency: string }[];
+    .all(ctx.workspaceId, closingDate) as { schedule_id: string; period_key: string; document_id: string; name: string | null; billing_timing: string; number: string | null; currency: string }[];
   const byDocument = new Map<string, (typeof runs)[number][]>();
   for (const run of runs) {
     const list = byDocument.get(run.document_id) ?? [];
     if (!list.some((r) => r.period_key === run.period_key)) list.push(run);
     byDocument.set(run.document_id, list);
   }
+  // The periods an invoice answers for here, so the arrears read below does not name them a second time.
+  const answered = new Set<string>();
   for (const [documentId, docRuns] of byDocument) {
     const first = docRuns[0] as (typeof docRuns)[number];
-    if (!isPosted(ctx, documentId)) continue;
+    const stood = stoodAt(ctx, documentId, closingDate);
+    // A draft is nothing yet for a Serie billed in advance; in arrears its ended periods were earned (US-A12.37).
+    if (stood === 'gone' || (stood === 'open' && first.billing_timing !== 'arrears')) continue;
+    const deferred = stood === 'booked';
     const periods = docRuns
       .map((r) => ({ key: r.period_key, endEx: schedulePeriodEnd(ctx, r.schedule_id, r.period_key) }))
       .filter((p): p is { key: string; endEx: string } => p.endEx !== undefined);
-    if (!periods.some((p) => p.endEx > dayAfter)) continue;
+    for (const p of periods) answered.add(`${first.schedule_id}|${p.key}`);
+    const touches = (p: { key: string; endEx: string }): boolean => (deferred ? p.endEx > dayAfter : stood === 'open' ? p.endEx <= dayAfter : p.key < dayAfter);
+    if (!periods.some(touches)) continue;
     if (first.currency !== base) {
       out.skipped.push({ source: 'serie', id: first.schedule_id, periodKey: first.period_key, reason: 'foreign_currency' });
       continue;
     }
     const lines = ctx.store.db
-      .prepare('SELECT revenue_account_id, line_total_minor, supply_date FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position')
-      .all(ctx.workspaceId, documentId) as { revenue_account_id: string | null; line_total_minor: number; supply_date: string | null }[];
+      .prepare('SELECT item_id, revenue_account_id, line_total_minor, supply_date FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position')
+      .all(ctx.workspaceId, documentId) as { item_id: string | null; revenue_account_id: string | null; line_total_minor: number; supply_date: string | null }[];
     // (period, account) groups in line order; the line's period is the logged one holding its supply_date.
     const groups = new Map<string, { key: string; endEx: string; contra: string; net: number }>();
     const fallback = periods.find((p) => p.key === first.period_key) ?? periods[0];
@@ -185,8 +205,8 @@ export function recurringYearEndAccruals(ctx: WorkspaceContext, input: { closing
       const day = l.supply_date;
       const own = typeof day === 'string' ? periods.find((p) => p.key <= day && day < p.endEx) : undefined;
       const period = own ?? fallback;
-      if (period === undefined || period.endEx <= dayAfter) continue;
-      const contra = accountNumber(ctx, l.revenue_account_id) ?? mandateRevenueAccount(ctx);
+      if (period === undefined || !touches(period)) continue;
+      const contra = accountNumber(ctx, l.revenue_account_id) ?? (deferred ? mandateRevenueAccount(ctx) : itemAccountNumber(ctx, l.item_id));
       const g = `${period.key}|${contra}`;
       const group = groups.get(g) ?? { key: period.key, endEx: period.endEx, contra, net: 0 };
       group.net += l.line_total_minor;
@@ -196,6 +216,27 @@ export function recurringYearEndAccruals(ctx: WorkspaceContext, input: { closing
     for (const group of groups.values()) {
       const from = group.key > dayAfter ? group.key : dayAfter;
       const share = shareOf(group.key, group.endEx, from);
+      if (!deferred) {
+        const earned = share.whole - share.part;
+        const span = earned === share.whole ? { basis: 'months' as const, share: { part: 1, whole: 1 } } : { basis: share.basis, share: { part: earned, whole: share.whole } };
+        add(
+          {
+            source: 'serie',
+            scheduleId: first.schedule_id,
+            documentId,
+            periodKey: group.key,
+            periodEndExclusive: group.endEx,
+            kind: 'accrued_income',
+            contraAccount: group.contra,
+            amountMinor: group.net - proRata(group.net, share.part, share.whole),
+            ...span,
+          },
+          `Abgrenzung Serie ${first.name ?? first.schedule_id}, Periode ab ${group.key}, am Stichtag noch nicht verrechnet`,
+          // The reference the same period had before its invoice, so an accrual made then is found, never doubled.
+          `serie-arrears:${first.schedule_id}:${group.key}:${group.contra}`,
+        );
+        continue;
+      }
       add(
         {
           source: 'serie',
@@ -228,8 +269,8 @@ export function recurringYearEndAccruals(ctx: WorkspaceContext, input: { closing
       const settled = ctx.store.db
         .prepare("SELECT document_id FROM recurring_run_log WHERE workspace_id = ? AND schedule_id = ? AND period_key = ? AND outcome IN ('drafted', 'issued', 'skipped') ORDER BY rowid DESC LIMIT 1")
         .get(ctx.workspaceId, s.id, key) as { document_id: string | null } | undefined;
-      // Billed means a posted invoice, or a period a person skipped (nothing to bill); a draft is not revenue yet.
-      const billed = settled !== undefined && (settled.document_id === null || isPosted(ctx, settled.document_id));
+      // Its invoice answered above, or a person skipped the period (nothing to bill).
+      const billed = answered.has(`${s.id}|${key}`) || (settled !== undefined && settled.document_id === null);
       if (!billed) {
         if ((s.currency ?? base) !== base) {
           out.skipped.push({ source: 'serie', id: s.id, periodKey: key, reason: 'foreign_currency' });
@@ -268,7 +309,7 @@ export function recurringYearEndAccruals(ctx: WorkspaceContext, input: { closing
       const fee = ctx.store.db
         .prepare("SELECT invoice_id FROM retainer_draws_live WHERE workspace_id = ? AND retainer_id = ? AND period_key = ? AND kind = 'fee'")
         .get(ctx.workspaceId, id, key) as { invoice_id: string | null } | undefined;
-      if (fee !== undefined && isPosted(ctx, fee.invoice_id)) continue;
+      if (fee !== undefined && stoodAt(ctx, fee.invoice_id, closingDate) === 'booked') continue;
       if (r.currency !== base) {
         out.skipped.push({ source: 'mandat', id, periodKey: key, reason: 'foreign_currency' });
         continue;

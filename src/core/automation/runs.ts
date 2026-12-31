@@ -56,11 +56,23 @@ export interface AutomationRunView {
   /** The capability that would have been needed to see `actionInput`, or null when nothing was held back. */
   withheld: Capability | null;
   errorCode: string | null;
+  /** The Vorschlag this firing filed instead of acting (`dialAsks.ts`), or null when it acted itself. */
+  draftedActionId: string | null;
   actor: string;
   /** How many times this occurrence was delivered again after it was already accounted for. */
   redeliveries: number;
   startedAt: string;
   finishedAt: string | null;
+}
+
+/** A firing files its Vorschlag under its own derived key, which no caller can use (`RESERVED_IDEMPOTENCY_KEY_PREFIXES`). */
+function draftedBy(ctx: WorkspaceContext, row: StoredRun, input: Record<string, unknown>): string | null {
+  if (row.status !== 'ok' || typeof input.idempotencyKey !== 'string') return null;
+  const id = ctx.store.db
+    .prepare('SELECT id FROM agent_action WHERE workspace_id = ? AND action_tool = ? AND idempotency_key = ? ORDER BY created_at DESC, id DESC LIMIT 1')
+    .pluck()
+    .get(ctx.workspaceId, row.action_tool, input.idempotencyKey) as string | undefined;
+  return id ?? null;
 }
 
 function mapRun(ctx: WorkspaceContext, row: StoredRun & { rule_name?: string | null }): AutomationRunView {
@@ -91,6 +103,7 @@ function mapRun(ctx: WorkspaceContext, row: StoredRun & { rule_name?: string | n
     actionInput: withheld === undefined && parsed ? actionInput : null,
     withheld: withheld ?? null,
     errorCode: row.error_code,
+    draftedActionId: parsed ? draftedBy(ctx, row, actionInput) : null,
     actor: row.actor,
     redeliveries: row.redeliveries,
     startedAt: row.started_at,

@@ -882,8 +882,7 @@ export interface ExportVatReturnEch0217Input {
   typeOfSubmission?: 1 | 2 | 3;
   /**
    * Assert that the ESTV sanctioned a period whose length Kap. 7.3 does not list (a Schlussabrechnung,
-   * or the start or end of Steuerpflicht). NOT yet exposed on the MCP verb: `src/api/registry.ts`
-   * belongs to another chain, so adding it to the tool schema is a separate, reported change.
+   * or the start or end of Steuerpflicht). Said by the caller, repeated in the answer.
    */
   periodDeviationApproved?: boolean;
 }
@@ -903,6 +902,18 @@ export function exportVatReturnEch0217(ctx: WorkspaceContext, input: ExportVatRe
       field: 'typeOfSubmission',
       expected: '1 (Ersteinreichung), 2 (Korrekturabrechnung) or 3 (Jahresabstimmung)',
       nextStep: 'Omit `typeOfSubmission` for an ordinary first filing, or pass 1, 2 or 3.',
+    });
+  }
+
+  // Kind 3 declares ONLY THE DIFFERENCES to the returns already sent (form 0550: «nur die Differenzen zu den bisher
+  // eingereichten Abrechnungen»). This verb writes the whole figures of the period, right for a first filing and for
+  // kind 2, which replaces the return sent before (form 535.02). Whole figures under kind 3 declare the year twice.
+  if (typeOfSubmission === 3) {
+    return err('annual_reconciliation_not_produced', {
+      periodStart,
+      periodEnd,
+      nextStep:
+        'A Jahresabstimmung (Art. 72 MWSTG) declares only the differences to the returns already filed, and TILL does not produce it yet. Enter the differences in the ESTV ePortal by hand. To replace one filed return instead, export its period with `typeOfSubmission: 2`.',
     });
   }
 
@@ -1000,6 +1011,7 @@ export function exportVatReturnEch0217(ctx: WorkspaceContext, input: ExportVatRe
     periodStart,
     periodEnd,
     typeOfSubmission: identity.typeOfSubmission ?? 1,
+    ...(input.periodDeviationApproved === true ? { periodDeviationApproved: true } : {}),
     nil: mapped.nil,
     // SAID, not implied. There is no ESTV submission API: this verb produces a file and a person
     // uploads it. A caller that has to infer "nothing was transmitted" from a missing field will

@@ -220,6 +220,23 @@ describe('OpeningBalance: entering the position', () => {
     expect(keys[0]).toBe(keys[1]);
   });
 
+  it('says on which day a balance list with income and expenses belongs', async () => {
+    const user = userEvent.setup();
+    renderSurface(
+      transportFor(
+        routes({
+          preview_opening_balances: () =>
+            at({ ok: false, error: 'opening_carries_result', asOf: '2027-01-01', lastDayBefore: '2026-12-31', resultMinor: 800000, accounts: [{ number: '3200', balanceMinor: -800000 }] }, 422),
+        }),
+        [],
+      ),
+    );
+    await typeBalanced(user);
+    await user.click(screen.getByRole('button', { name: 'Vorschau' }));
+    expect(await screen.findByText('Aufwand und Ertrag gehören ins alte Jahr. Wähle den Stichtag 31.12.2026 oder eine Saldenliste nach dem Abschluss.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Buchen' })).toBeDisabled();
+  });
+
   it('words an unbalanced refusal with its figure, and offers the setting\'s account as a one-click choice', async () => {
     const user = userEvent.setup();
     const calls: Call[] = [];

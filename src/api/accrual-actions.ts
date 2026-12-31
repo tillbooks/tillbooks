@@ -218,7 +218,7 @@ export function vatSettlementActions(h: AccrualActionHelpers): ActionDef[] {
     ctxAction(
       'vat_settlement_preview',
       'read',
-      "Preview the MWST-Saldierung of one filed period (`period` is the A07 label, `2026-Q3` or `2026-H1`): the booked movement on 2200 (Umsatzsteuer), 1170 and 1171 (Vorsteuer) over the period beside the return's Ziffer 399 and 400 + 405 with the differences, and the exact lines the post would book (Dr 2200 / Cr 2201, Dr 2201 / Cr 1170, Dr 2201 / Cr 1171; under the Saldosteuersatz the flat-rate tax due against 3809). Settlement entries and their reversals are excluded from the read, so a settled period previews as settled, never twice. A read: nothing is posted.",
+      "Preview the MWST-Saldierung of one filed period (`period` is the A07 label, `2026-Q3` or `2026-H1`): the booked movement on 2200 (Umsatzsteuer), 1170 and 1171 (Vorsteuer) over the period beside the return's Ziffer 399 and 400 + 405 with the differences, and the exact lines the post would book (Dr 2200 / Cr 2201, Dr 2201 / Cr 1170, Dr 2201 / Cr 1171; under the Saldosteuersatz the flat-rate tax due, with the difference to the period's invoiced tax on 3809; what bookings without a tax code moved on 2200 otherwise than against 3809, an opening debt or a payment to the ESTV, goes to 2201 and shows in `differences.netMinor`). Settlement entries and their reversals are excluded from the read, so a settled period previews as settled, never twice. A read: nothing is posted.",
       ctxSchema({ period: STR }, ['period']),
       (ctx, input) => vatSettlementPreview(ctx, input as never),
     ),

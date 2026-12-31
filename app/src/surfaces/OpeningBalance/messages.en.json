@@ -55,6 +55,7 @@
       "unbalanced": "Debit and credit differ by {difference}. Choose a difference account or correct the amounts.",
       "opening_balance_already_set": "This fiscal year already has an opening balance.",
       "account_already_has_balance": "These accounts already carry a balance on the opening date: {account}.",
+      "opening_carries_result": "Income and expenses belong to the old year. Choose {lastDay} as the opening date, or a balance list after the closing entry.",
       "carried_forward": "The prior year is closed. This year opens on the carried closing balance sheet.",
       "carried_position_unbalanced": "The carried closing balance sheet does not balance. Close the prior year first.",
       "duplicate_account": "Account {account} appears twice in the list.",

@@ -1198,3 +1198,38 @@ test('eCH-0217: xmllint agrees, when xmllint is on the machine', (t) => {
     assert.equal(r.status, 0, `xmllint rejected TILL's ${what} export:\n${r.output}`);
   }
 });
+
+test('mwst-1: every door takes periodDeviationApproved, so a first period from the start of the duty exports', async () => {
+  const { getAction } = await import('../../dist/api/registry.js');
+  const { handleRest } = await import('../../dist/api/rest.js');
+  const { freshDeps, mintWorkspace } = await import('../api/support.mjs');
+  const deps = { ...freshDeps(), actor: 'studio' };
+  const { workspaceId } = mintWorkspace(deps, 'Beispiel Atelier GmbH', 'first-period');
+  const call = (verb, input) => handleRest(verb, { workspaceId, ...input }, deps).body;
+  assert.equal(call('vat_seed_defaults', {}).ok, true);
+  assert.equal(call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' }).ok, true);
+  const uid = call('update_company_profile', { uid: 'CHE-116.281.271', idempotencyKey: 'uid' });
+  assert.equal(uid.ok, true, JSON.stringify(uid));
+  const first = { periodStart: '2026-02-15', periodEnd: '2026-03-31' };
+  const refused = call('vat_export_ech0217', first);
+  assert.equal(refused.error, 'period_length_not_statutory', JSON.stringify(refused).slice(0, 300));
+  const field = /`(\w+): true`/.exec(refused.nextStep)[1];
+  assert.ok(field in getAction('vat_export_ech0217').inputSchema.properties, `the field the refusal names is in the schema: ${field}`);
+  const file = call('vat_export_ech0217', { ...first, [field]: true });
+  assert.equal(file.ok, true, JSON.stringify(file).slice(0, 400));
+  assert.equal(file.periodDeviationApproved, true);
+  assert.match(file.xml, /<eCH-0217:reportingPeriodFrom>2026-02-15</);
+  assert.deepEqual(validateXml(file.xml, SCHEMA).errors, []);
+  assert.equal('periodDeviationApproved' in call('vat_export_ech0217', { periodStart: '2026-01-01', periodEnd: '2026-03-31' }), false);
+});
+
+test('mwst-2, engine half: a correction carries the whole figures again, a Jahresabstimmung is refused with its way', () => {
+  const ctx = effektivWorld();
+  const plain = exportVatReturnEch0217(ctx, Q2);
+  const correction = exportVatReturnEch0217(ctx, { ...Q2, typeOfSubmission: 2 });
+  assert.equal(correction.xml, plain.xml.replace('<eCH-0217:typeOfSubmission>1<', '<eCH-0217:typeOfSubmission>2<'));
+  const annual = exportVatReturnEch0217(ctx, { ...Q2, typeOfSubmission: 3 });
+  assert.equal(annual.error, 'annual_reconciliation_not_produced');
+  assert.match(annual.nextStep, /only the differences/);
+  assert.equal(annual.xml, undefined);
+});

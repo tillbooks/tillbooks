@@ -565,7 +565,7 @@ function commitRoute(
       idempotencyKey: `migstep:${step.id}:${idempotencyKey}`,
       reference: `migration:${plan.id}`,
       description: 'Datenübernahme Eröffnungsbilanz',
-    });
+    }, 'migration_plan');
     if (!res.ok) return res;
     const entryId = (res as { entryId?: string }).entryId ?? null;
     setStatus(ctx, step, 'committed', { created: lines.length, skipped: skipped.length, failed: 0, openingEntryId: entryId });

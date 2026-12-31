@@ -81,6 +81,7 @@ function refusalLine(t: Translate, error: Err, currency: string): string {
       difference: formatMoney(Math.abs(view?.differenceMinor ?? 0), currency),
       account: view?.account ?? '',
       hint: view?.differenceAccountHint ?? '',
+      lastDay: view?.lastDayBefore ? formatDate(view.lastDayBefore) : '',
     },
   });
 }

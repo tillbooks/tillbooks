@@ -19,7 +19,7 @@ export {
 } from './events.js';
 export type { AutomationEventDef } from './events.js';
 
-export { CONDITION_OPS, validateCondition, conditionHolds, resolveTemplate } from './condition.js';
+export { CONDITION_OPS, validateCondition, askCondition, resolveTemplate } from './condition.js';
 
 export {
   MAX_CASCADE_DEPTH,

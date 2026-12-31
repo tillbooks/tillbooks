@@ -249,6 +249,7 @@
       "resume": "Resumed",
       "none": "No change",
       "prepayment_applied": "Prepayment applied",
+      "paid_beside_prepayment": "Payment file made despite an open prepayment",
       "credit_applied": "Credit applied",
       "refund": "Refunded",
       "update_reference": "Reference changed",

@@ -680,6 +680,8 @@ export const AUDIT_ACTIONS = [
   'resume',
   'none',
   'prepayment_applied',
+  // A47: a person made the file of a run that pays a bill beside an open Anzahlung.
+  'paid_beside_prepayment',
   'credit_applied',
   'refund',
   'update_reference',

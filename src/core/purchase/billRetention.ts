@@ -79,7 +79,7 @@ export function writeRetention(
   input: { retentionMinor?: number | null; retentionRateBp?: number | null },
 ): Result | null {
   if (input.retentionMinor === undefined && input.retentionRateBp === undefined) {
-    // A draft edit that names no retention keeps a rate-based one at its rate (the gross may have changed).
+    // A draft edit that names no retention keeps a rate-based one at its rate (what is owed may have changed).
     const stored = ctx.store.db
       .prepare('SELECT rate_bp FROM bill_retention WHERE workspace_id = ? AND vendor_bill_id = ?')
       .get(ctx.workspaceId, vendorBillId) as { rate_bp: number | null } | undefined;
@@ -87,8 +87,8 @@ export function writeRetention(
     input = { retentionRateBp: stored.rate_bp };
   }
   const bill = ctx.store.db
-    .prepare('SELECT gross_minor, currency, status FROM vendor_bill WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, vendorBillId) as { gross_minor: number; currency: string; status: string } | undefined;
+    .prepare('SELECT payable_minor, currency, status FROM vendor_bill WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, vendorBillId) as { payable_minor: number; currency: string; status: string } | undefined;
   if (bill === undefined || bill.status !== 'draft') return err('not_draft', { vendorBillId });
   const clear = (input.retentionMinor ?? 0) === 0 && (input.retentionRateBp ?? 0) === 0;
   if (clear) {
@@ -101,9 +101,10 @@ export function writeRetention(
   if (bill.currency !== baseCurrencyOf(ctx)) return err('retention_book_currency_only', { vendorBillId, currency: bill.currency });
   const rate = input.retentionMinor !== undefined && input.retentionMinor !== null && input.retentionMinor > 0 ? null : (input.retentionRateBp ?? null);
   if (rate !== null && (!Number.isInteger(rate) || rate <= 0 || rate >= 10_000)) return err('invalid_input', { field: 'retentionRateBp', reason: 'between 1 and 9999 basis points' });
-  const amount = rate !== null ? Math.round((bill.gross_minor * rate) / 10_000) : (input.retentionMinor as number);
-  if (!Number.isSafeInteger(amount) || amount <= 0 || amount >= bill.gross_minor) {
-    return err('invalid_input', { field: 'retentionMinor', amountMinor: amount, grossMinor: bill.gross_minor, reason: 'more than 0 and less than the bill' });
+  // Of what the supplier is owed: `gross_minor` also holds the own Bezugsteuer, which nobody owes the supplier.
+  const amount = rate !== null ? Math.round((bill.payable_minor * rate) / 10_000) : (input.retentionMinor as number);
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount >= bill.payable_minor) {
+    return err('invalid_input', { field: 'retentionMinor', amountMinor: amount, payableMinor: bill.payable_minor, reason: 'more than 0 and less than the bill' });
   }
   ctx.store.db
     .prepare(
