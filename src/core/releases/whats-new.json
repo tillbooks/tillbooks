@@ -2,6 +2,36 @@
   "$comment": "What's new (spec O00, D199): shown once in the Studio after an update and on tillbooks.ch/changelog. One entry per released version, newest first; the first entry may be the one \"unreleased\" entry (no date) for develop builds, renamed to the version when it is released. Each entry holds 2 to 4 items (a small release such as 1.0.0-beta.12.1 or 1.0.1: 1 to 4, all of the kind fixed): kind (new, improved or fixed), icon (a name from RELEASE_ICONS in notes.ts), a title of at most 40 characters with no final period, a body of ONE sentence of at most 110 characters ending in a period, both in en and de-CH (du, real umlauts, ss never the sharp s), no em dashes, through the humanizer. Optional security: true on a security repair (kind fixed). Optional go: a Studio route such as /journal. node ops/release.mjs bump refuses a version without an entry, and test/releases/whats-new.test.mjs fails when the running version has none.",
   "releases": [
     {
+      "version": "1.0.0-beta.11.4",
+      "date": "2027-01-01",
+      "items": [
+        {
+          "kind": "fixed",
+          "icon": "export",
+          "title": {
+            "en": "Backup and export with many receipts",
+            "de-CH": "Backup und Export mit vielen Belegen"
+          },
+          "body": {
+            "en": "Both work again for a book with more than about 385 MB of receipts.",
+            "de-CH": "Beides geht wieder, auch wenn die Belege mehr als etwa 385 MB brauchen."
+          }
+        },
+        {
+          "kind": "fixed",
+          "icon": "shield",
+          "title": {
+            "en": "Goods held for a check stay held",
+            "de-CH": "Zurückgestellte Ware bleibt es"
+          },
+          "body": {
+            "en": "Your agent can change the quantity of such a line without freeing the goods.",
+            "de-CH": "Dein Agent kann die Menge einer solchen Zeile ändern, ohne die Ware freizugeben."
+          }
+        }
+      ]
+    },
+    {
       "version": "1.0.0-beta.11.3",
       "date": "2026-12-31",
       "items": [

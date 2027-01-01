@@ -1360,3 +1360,20 @@ test('I02: the preview names lot_item_mismatch when a serial carries a DIFFERENT
   );
   assertPreviewMatchesPost(ctx, w.grId, 'lot_item_mismatch', 'sl');
 });
+
+test('I02: a held line that is changed keeps its hold unless the change names the inspection', () => {
+  const { ctx } = freshCtx();
+  const w = sentPo(ctx, { qty: 6, seed: 'hold' });
+  const gr = must(goodsReceiptCreate(ctx, { poId: w.poId, defaultLocationId: w.locationId, receivedAt: RECEIVED_AT, idempotencyKey: 'hold-gr' }), 'create').goodsReceipt;
+  const change = (key, op) => must(goodsReceiptUpsertLines(ctx, { grId: gr.id, ops: [op], idempotencyKey: key }), key).goodsReceipt.lines[0];
+  const line = change('hold-add', { op: 'add', poLineId: w.poLineId, qty: 6, inspectionStatus: 'pending' });
+  assert.deepEqual([change('hold-qty', { op: 'change', lineId: line.id, qty: 5 }).inspectionStatus, change('hold-off', { op: 'change', lineId: line.id, qty: 5, inspectionStatus: 'none' }).inspectionStatus], ['pending', 'none']);
+  assert.equal(change('hold-free', { op: 'change', lineId: line.id, qty: 4 }).inspectionStatus, 'none', 'a line without a hold gets none');
+  change('hold-on', { op: 'change', lineId: line.id, qty: 5, inspectionStatus: 'pending' });
+  change('hold-again', { op: 'change', lineId: line.id, qty: 3 });
+  change('hold-gone', { op: 'change', lineId: line.id, qty: 3, inspectionStatus: 'none' });
+  const twice = must(goodsReceiptUpsertLines(ctx, { grId: gr.id, ops: [{ op: 'change', lineId: line.id, qty: 4, inspectionStatus: 'pending' }, { op: 'change', lineId: line.id, qty: 3 }], idempotencyKey: 'hold-twice' }), 'twice');
+  assert.deepEqual(twice.goodsReceipt.lines.map((l) => [l.qty, l.inspectionStatus]), [[3, 'pending']], 'two changes of one line in one call');
+  must(goodsReceiptPost(ctx, { grId: gr.id, idempotencyKey: 'hold-post' }), 'post');
+  assert.equal(ctx.store.db.prepare('SELECT COUNT(*) FROM stock_movement WHERE workspace_id = ?').pluck().get(ctx.workspaceId), 0, 'nothing of it is in stock');
+});

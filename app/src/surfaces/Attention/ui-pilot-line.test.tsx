@@ -576,10 +576,14 @@ describe('UI pilot: "Ansicht anpassen", the gear on the Pendenzen header', () =>
 
 describe('D261: the opened line\'s layout is a look, never a booking', () => {
   type Layout = 'two_rows' | 'one_row';
-  /** Every write the line sends, its idempotency key aside (a fresh key per click is the commit path's own). */
+  /**
+   * Every write the line sends, its idempotency key aside (a fresh key per click is the commit path's own). The engine's
+   * preview (`compose_entry`) is a read behind a debounce: whether it goes out before the click is a matter of
+   * milliseconds, not of the layout.
+   */
   const writes = (calls: Call[]) =>
     calls
-      .filter((c) => !/^(list_|attention_|settings_get|vat_codes|settlement_|preview_|prefs_)/.test(c.action))
+      .filter((c) => !/^(list_|attention_|compose_entry$|settings_get|vat_codes|settlement_|preview_|prefs_)/.test(c.action))
       .map((c) => {
         const { idempotencyKey: _key, ...rest } = c.input;
         return { action: c.action, input: rest };

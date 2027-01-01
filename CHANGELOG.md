@@ -5,6 +5,37 @@ All notable changes to TILL are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A pre-release such as a beta makes no
 compatibility promise yet, so back up before every upgrade.
 
+## [1.0.0-beta.11.4] - 2027-01-01
+
+Two repairs, one for books with many receipts and one for goods receipts, cut from 1.0.0-beta.11.3. If your receipts take more
+than about 385 MB, please upgrade and make a backup. No database upgrade: the schema generation stays at 33. The known errors of
+1.0.0-beta.11.3 below still hold, and one more stands here.
+
+### Fixed
+
+- **Backup and export work with any amount of receipts.** From about 385 MB of receipts on, a backup, an export and a test copy of
+  a company stopped with an error; nothing was damaged. TILL now writes and checks them piece by piece. Files and checksums are
+  the same as before, so your older backups stay valid. If the data file of a backup is larger than 2 GB, this version can make
+  it, but not yet check it, bring it back or make a test copy from it. That comes with 1.0.0-beta.12.
+  - Auf Deutsch: **Backup und Export gehen mit beliebig vielen Belegen.** Ab etwa 385 MB Belegen brachen ein Backup, ein Export
+    und eine Testkopie einer Firma mit einem Fehler ab; beschädigt wurde nichts. TILL schreibt und prüft sie jetzt Stück für
+    Stück. Dateien und Prüfsummen sind dieselben wie vorher, deine älteren Backups bleiben gültig. Ist die Datendatei eines
+    Backups grösser als 2 GB, kann diese Version sie erstellen, aber noch nicht prüfen, zurückspielen oder daraus eine
+    Testkopie machen. Das kommt mit 1.0.0-beta.12.
+- **Goods set aside for a check stay set aside.** When your agent or another program changed such a line of a goods receipt, for
+  example its quantity, and did not name the check, the goods went into stock unchecked. In the Studio this did not happen.
+  Receipts booked before stay as they are: look at the ones your agent changed.
+  - Auf Deutsch: **Ware, die zur Prüfung zurückgestellt ist, bleibt zurückgestellt.** Änderte dein Agent oder ein anderes Programm
+    eine solche Zeile im Wareneingang, zum Beispiel die Menge, ohne die Prüfung zu nennen, kam die Ware ungeprüft ins Lager. Im
+    Studio passierte das nicht. Schon gebuchte Wareneingänge bleiben, wie sie sind: schau die an, die dein Agent geändert hat.
+
+### Known errors
+
+- **A stock count does not know goods that still wait for their check.** Count them with the others and accept them later, and
+  TILL has them twice. Decide the goods first, or count without them.
+  - Auf Deutsch: **Eine Inventur kennt Ware nicht, die noch auf ihre Prüfung wartet.** Zählst du sie mit und gibst sie später
+    frei, führt TILL sie doppelt. Entscheide zuerst über die Ware, oder zähle ohne sie.
+
 ## [1.0.0-beta.11.3] - 2026-12-31
 
 A small release with repairs for the year end and for daily work, cut from 1.0.0-beta.11.2. Several of them put a wrong amount into

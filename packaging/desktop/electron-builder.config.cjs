@@ -3,19 +3,23 @@
 // The version is the root package.json's (the one `ops/release.mjs bump` edits), injected at build
 // time, so packaging/desktop/package.json holds no copy that could drift.
 //
-// MICROSOFT STORE IDENTITY. The `appx` package must carry the identity Partner Center reserved for
-// TILL: Partner Center > Apps and games > TILL > Product management > Product identity. Its values
-// are not secret (they are printed in every published package manifest), so they come from the
-// environment, which the release workflow fills from repository variables:
-//   TILL_APPX_IDENTITY_NAME   "Package/Identity/Name", e.g. 12345NomadikGmbH.TILL
-//   TILL_APPX_PUBLISHER       "Package/Identity/Publisher", e.g. CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-//   TILL_APPX_APPLICATION_ID  optional, the manifest's Application Id (default TILL)
-// Without them the placeholders below stay in, and the workflow builds no appx at all. Microsoft
-// re-signs a Store submission, so no certificate is needed here; `nsis` is unsigned for now.
+// MICROSOFT STORE IDENTITY. The `appx` package carries the identity Partner Center reserved for TILL
+// on 30.12.2026 (Partner Center > Apps and games > TILL Books > Product identity). It is not secret:
+// it is printed in every published package manifest. An environment variable of the same meaning
+// replaces a value, for whoever publishes their own build:
+//   TILL_APPX_IDENTITY_NAME   "Package/Identity/Name"
+//   TILL_APPX_PUBLISHER       "Package/Identity/Publisher"
+//   TILL_APPX_DISPLAY_NAME    the reserved name; the Store refuses a package under any other name.
+//                             "TILL" alone is taken in the Store, so ours is "TILL Books".
+//   TILL_APPX_VERSION         the package version, four numbers (default: store-version.cjs)
+//   TILL_APPX_APPLICATION_ID  the manifest's Application Id (default TILL)
+// Microsoft re-signs a Store submission, so no certificate is needed here; `nsis` is unsigned for now.
+const { readFileSync, writeFileSync } = require('node:fs');
+const { storeVersion, withStoreVersion } = require('./store-version.cjs');
 const { version } = require('../../package.json');
 
-const identityName = process.env.TILL_APPX_IDENTITY_NAME || 'PLACEHOLDER.TILL-IdentityName-from-Partner-Center';
-const publisher = process.env.TILL_APPX_PUBLISHER || 'CN=PLACEHOLDER-Publisher-from-Partner-Center';
+const identityName = process.env.TILL_APPX_IDENTITY_NAME || 'NomadikGmbH.TILLBooks';
+const publisher = process.env.TILL_APPX_PUBLISHER || 'CN=55EA33D0-5006-4E93-B47B-976C37220DE4';
 
 module.exports = {
   appId: 'ch.tillbooks.till',
@@ -26,6 +30,13 @@ module.exports = {
   files: ['main.mjs', 'lib.mjs', 'preload.cjs', 'package.json', 'build/icon.png'],
   // The server payload (build-payload.mjs) beside the app, at resources/app.
   extraResources: [{ from: 'payload', to: 'app', filter: ['**/*'] }],
+  // The copy above never takes a `node_modules` folder, so the payload's dependencies follow here.
+  afterPack: require('./after-pack.cjs'),
+  // electron-builder would write 1.0.0.0 for every beta; store-version.cjs says why that fails.
+  appxManifestCreated: (path) => {
+    const v = process.env.TILL_APPX_VERSION || storeVersion(version);
+    writeFileSync(path, withStoreVersion(readFileSync(path, 'utf8'), v));
+  },
   asar: true,
   electronLanguages: ['de', 'en-US', 'en-GB', 'fr', 'it'],
   win: {
@@ -37,7 +48,7 @@ module.exports = {
     publisher,
     publisherDisplayName: 'Nomadik GmbH',
     applicationId: process.env.TILL_APPX_APPLICATION_ID || 'TILL',
-    displayName: 'TILL',
+    displayName: process.env.TILL_APPX_DISPLAY_NAME || 'TILL Books',
     backgroundColor: '#faf8f4',
     languages: ['de-CH', 'en-US'],
     artifactName: 'TILL-windows-x64.appx',

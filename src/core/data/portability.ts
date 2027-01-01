@@ -35,7 +35,9 @@
 
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync, statSync } from 'node:fs';
+import { RowsChecksum, TextSink, sha256OfFile } from './bigBook.js';
+import type { Row } from './bigBook.js';
+import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 
@@ -360,20 +362,11 @@ function loadOrder(tables: string[]): string[] {
 
 // --- Row serialisation (Buffers survive a round-trip and hash stably) ---------------------------
 
-type Row = Record<string, unknown>;
-
-/** A canonical, Buffer-safe JSON of a table's rows, for the per-table manifest sha256. */
-function canonicalRows(rows: Row[]): string {
-  return JSON.stringify(
-    rows.map((r) => {
-      const out: Record<string, unknown> = {};
-      for (const key of Object.keys(r).sort()) {
-        const v = r[key];
-        out[key] = Buffer.isBuffer(v) ? { $b64: v.toString('base64') } : v;
-      }
-      return out;
-    }),
-  );
+/** The checksum of a table's rows, never as one text. */
+function checksumOf(rows: Row[]): string {
+  const sum = new RowsChecksum();
+  for (const row of rows) sum.add(row);
+  return sum.done().sha256;
 }
 
 function sha256Hex(data: Buffer | string): string {
@@ -418,13 +411,13 @@ function writeScopedSqlite(srcDb: Database.Database, srcWsId: string, destPath: 
       const wsRow = srcDb.prepare('SELECT * FROM "workspace" WHERE id = ?').get(srcWsId) as Row | undefined;
       const wsRows = wsRow === undefined ? [] : [wsRow];
       insertRows(dest, 'workspace', columnsOf(srcDb, 'workspace'), wsRows);
-      manifest['workspace'] = { rowCount: wsRows.length, sha256: sha256Hex(canonicalRows(wsRows)) };
+      manifest['workspace'] = { rowCount: wsRows.length, sha256: checksumOf(wsRows) };
 
       for (const table of loadOrder(snapshotTables(srcDb))) {
         const where = scopedWhere(srcDb, table, srcWsId);
         const rows = srcDb.prepare(`SELECT * FROM "${table}" WHERE ${where.clause}`).all(...where.params) as Row[];
         insertRows(dest, table, columnsOf(srcDb, table), rows);
-        manifest[table] = { rowCount: rows.length, sha256: sha256Hex(canonicalRows(rows)) };
+        manifest[table] = { rowCount: rows.length, sha256: checksumOf(rows) };
       }
       return manifest;
     };
@@ -583,10 +576,9 @@ function produceArtifact(deps: PortDeps, workspaceId: string, kind: 'backup' | '
       const snapshot = writeScopedSqlite(deps.store.db, workspaceId, sqlitePath);
       tables = snapshot.tables;
       shape = snapshot.shape;
-      const bytes = readFileSync(sqlitePath);
       // Re-hash what was actually written (spec: catch a disk fault before recording `complete`).
       const written = statSync(sqlitePath).size;
-      topHash = sha256Hex(bytes);
+      topHash = sha256OfFile(sqlitePath);
       byteSize = written;
       files['data.sqlite'] = { sha256: topHash, bytes: written };
     } else {
@@ -726,21 +718,19 @@ function writeJsonlBundle(
 
   const write = (table: string, rows: Row[]): void => {
     if (scopeSet !== undefined && !scopeSet.has(table)) return;
-    const lines = rows
-      .map((r) => {
-        const out: Record<string, unknown> = {};
-        for (const key of Object.keys(r)) {
-          const v = r[key];
-          out[key] = Buffer.isBuffer(v) ? { $b64: v.toString('base64') } : v;
-        }
-        return JSON.stringify(out);
-      })
-      .join('\n');
-    const body = lines.length > 0 ? `${lines}\n` : '';
     const name = `${table}.jsonl`;
-    writeFileSync(join(destDir, name), body);
-    files[name] = { sha256: sha256Hex(body), bytes: Buffer.byteLength(body) };
-    tables[table] = { rowCount: rows.length, sha256: sha256Hex(canonicalRows(rows)) };
+    const fd = openSync(join(destDir, name), 'w');
+    try {
+      const text = new TextSink(fd);
+      for (const row of rows) {
+        text.addRow(row, Object.keys(row));
+        text.add('\n');
+      }
+      files[name] = { sha256: text.digest(), bytes: text.bytes };
+    } finally {
+      closeSync(fd);
+    }
+    tables[table] = { rowCount: rows.length, sha256: checksumOf(rows) };
   };
 
   write('workspace', srcDb.prepare('SELECT * FROM "workspace" WHERE id = ?').all(srcWsId) as Row[]);
@@ -845,7 +835,7 @@ function rehashBundleFiles(source: string, manifest: ArtifactManifest): { ok: tr
   for (const [name, meta] of Object.entries(manifest.files)) {
     const filePath = join(source, name);
     if (!existsSync(filePath)) return { ok: false, reason: 'file_missing', file: name };
-    if (sha256Hex(readFileSync(filePath)) !== meta.sha256) return { ok: false, reason: 'checksum_mismatch', file: name };
+    if (sha256OfFile(filePath) !== meta.sha256) return { ok: false, reason: 'checksum_mismatch', file: name };
   }
   return { ok: true };
 }
@@ -1052,7 +1042,7 @@ function restoreStaged(
   }
   // D258: the staged snapshot's OWN hash must be the snapshot this book recorded at that path, so a recorded
   // path whose files were swapped for another book's is refused, and what is loaded below is what was hashed.
-  if (deps.governedSeat === true && sha256Hex(readFileSync(join(staged, 'data.sqlite'))) !== recordedSha) {
+  if (deps.governedSeat === true && sha256OfFile(join(staged, 'data.sqlite')) !== recordedSha) {
     return foreignRestoreRefusal();
   }
 

@@ -14,11 +14,9 @@ name: desktop release
 # packaged app: its own Electron, as Node (ELECTRON_RUN_AS_NODE=1), opens SQLite and runs `till version`
 # from the payload it ships.
 #
-# The appx carries the identity Partner Center reserved for TILL (Partner Center > Apps and games >
-# TILL > Product management > Product identity). It is not secret, so it lives in repository VARIABLES,
-# not secrets: TILL_APPX_IDENTITY_NAME (Package/Identity/Name) and TILL_APPX_PUBLISHER
-# (Package/Identity/Publisher, "CN=..."), optionally TILL_APPX_APPLICATION_ID. While they are unset the
-# Windows job builds the setup.exe only and says so.
+# The appx carries the identity Partner Center reserved for TILL. It is not secret and stands in
+# packaging/desktop/electron-builder.config.cjs. The repository VARIABLES TILL_APPX_IDENTITY_NAME,
+# TILL_APPX_PUBLISHER, TILL_APPX_DISPLAY_NAME, TILL_APPX_VERSION and TILL_APPX_APPLICATION_ID replace a value when set.
 #
 # This file is written in the private workshop (tillbooks/site) and ships to the public repo through
 # ops/publish-oss.mjs. Actions is disabled on the workshop, and every job is guarded to the public
@@ -32,6 +30,10 @@ on:
         description: 'The GitHub release (tag) to build from and upload to, e.g. v1.0.0-beta.10'
         required: true
         type: string
+      upload:
+        description: 'Attach the files to that release. Off: a test build, any branch name will do'
+        default: true
+        type: boolean
   release:
     types: [published]
 
@@ -61,6 +63,8 @@ jobs:
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
       TILL_APPX_IDENTITY_NAME: ${{ vars.TILL_APPX_IDENTITY_NAME }}
       TILL_APPX_PUBLISHER: ${{ vars.TILL_APPX_PUBLISHER }}
+      TILL_APPX_DISPLAY_NAME: ${{ vars.TILL_APPX_DISPLAY_NAME }}
+      TILL_APPX_VERSION: ${{ vars.TILL_APPX_VERSION }}
       TILL_APPX_APPLICATION_ID: ${{ vars.TILL_APPX_APPLICATION_ID }}
     steps:
       - name: Check the tag
@@ -78,8 +82,11 @@ jobs:
           node-version: '22'
       - name: Install (root and Studio)
         shell: bash
+        # --ignore-scripts: better-sqlite3 ships its binaries in the package (prebuilds/). Without the
+        # flag `npm ci` still tries `node-gyp rebuild` for it, which fails on the Windows runner (no
+        # usable Visual Studio is found): the red install step of 1.0.0-beta.11 and 11.1.
         run: |
-          npm ci --no-audit --no-fund
+          npm ci --no-audit --no-fund --ignore-scripts
           (cd app && npm ci --no-audit --no-fund)
       - name: Build the server payload
         shell: bash
@@ -92,14 +99,7 @@ jobs:
         if: matrix.platform == 'win'
         shell: bash
         working-directory: packaging/desktop
-        run: |
-          targets="nsis"
-          if [ -n "$TILL_APPX_IDENTITY_NAME" ] && [ -n "$TILL_APPX_PUBLISHER" ]; then
-            targets="nsis appx"
-          else
-            echo "::warning::TILL_APPX_IDENTITY_NAME or TILL_APPX_PUBLISHER is not set: no appx is built (Partner Center > TILL > Product identity)."
-          fi
-          npx electron-builder --config electron-builder.config.cjs --win $targets --x64 --publish never
+        run: npx electron-builder --config electron-builder.config.cjs --win nsis appx --x64 --publish never
       - name: Build the Linux app
         if: matrix.platform == 'linux'
         shell: bash
@@ -137,7 +137,7 @@ jobs:
 
   upload:
     needs: build
-    if: github.repository == 'tillbooks/tillbooks'
+    if: github.repository == 'tillbooks/tillbooks' && (github.event_name == 'release' || inputs.upload)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

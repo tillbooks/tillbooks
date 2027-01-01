@@ -93,8 +93,9 @@ export function buildStudio(repoRoot = REPO_ROOT) {
       'vendor-studio: app/node_modules is missing, so the Studio cannot be built. Run `npm run setup` (npm ci at the root and in app/) and pack again.',
     );
   }
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const res = spawnSync(npm, ['--prefix', appDir, 'run', 'build'], { cwd: repoRoot, stdio: 'inherit' });
+  // npm is a .cmd on Windows, and Node refuses to start one without a shell (spawnSync npm.cmd EINVAL).
+  // The folder goes in as cwd, so no path with a space ever passes through that shell.
+  const res = spawnSync('npm', ['run', 'build'], { cwd: appDir, stdio: 'inherit', shell: process.platform === 'win32' });
   if (res.error !== undefined) throw new Error(`vendor-studio: could not start the Studio build: ${res.error.message}`);
   if (res.status !== 0) throw new Error(`vendor-studio: the Studio build exited ${res.status}; nothing was vendored.`);
 }

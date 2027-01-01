@@ -1002,7 +1002,9 @@ export function goodsReceiptUpsertLines(ctx: WorkspaceContext, input: GoodsRecei
         continue;
       }
 
-      const inspection = op.inspectionStatus ?? 'none';
+      // A changed line that does not name the inspection keeps its hold: goods set aside for a check never come free by a typed quantity.
+      const stood = op.op === 'change' && typeof op.lineId === 'string' ? existing.get(op.lineId)?.inspection_status : undefined;
+      const inspection = op.inspectionStatus ?? stood ?? 'none';
       if (!isReceiptInspectionStatus(inspection) || !RECEIPT_DRAFT_INSPECTION_STATUSES.includes(inspection)) {
         // `accepted` / `rejected` are DECISIONS with an actor attached, reachable only through the
         // accept / reject verbs. Letting one arrive as a data field would put a quality decision in
@@ -1074,6 +1076,8 @@ export function goodsReceiptUpsertLines(ctx: WorkspaceContext, input: GoodsRecei
             ctx.workspaceId,
             line.id,
           );
+        // The next change of this line in the same call reads the hold as it stands now.
+        existing.set(line.id, { ...line, inspection_status: inspection });
         recordEvent(ctx, doc.id, line.id, 'line_changed', 'change');
         if (cost.overridden && op.unitCostRappen !== undefined && op.unitCostRappen !== line.unit_cost_rappen) {
           recordEvent(ctx, doc.id, line.id, 'cost_override', costReason);

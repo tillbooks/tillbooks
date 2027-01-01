@@ -53,21 +53,25 @@ npm start            # a dev window on this machine, with the payload above
 
 `build-payload.mjs --smoke <electron binary>` also opens SQLite and runs `till version` on that
 runtime. The release build is `.github/workflows/desktop-release.yml` in the public repository: it
-builds both platforms and uploads them to the GitHub release.
+builds both platforms and uploads them to the GitHub release. Started by hand with `upload` off, it
+builds any branch and keeps the files on the run only.
 
 ## Microsoft Store identity
 
-The `.appx` must carry the identity that Partner Center reserved for TILL. Find it under Partner
-Center > Apps and games > TILL > Product management > Product identity. The values are not secret,
-so they are repository variables in `tillbooks/tillbooks`, not secrets:
+The `.appx` carries the identity that Partner Center reserved for TILL (Partner Center > Apps and
+games > TILL Books > Product management > Product identity). The values are not secret and stand in
+`electron-builder.config.cjs`. To publish your own build, replace them through the environment, or
+through repository variables of the same name in the release workflow:
 
-| Variable | Partner Center field | Shape |
+| Variable | Partner Center field | Default |
 |---|---|---|
-| `TILL_APPX_IDENTITY_NAME` | Package/Identity/Name | `12345NomadikGmbH.TILL` |
-| `TILL_APPX_PUBLISHER` | Package/Identity/Publisher | `CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX` |
-| `TILL_APPX_APPLICATION_ID` (optional) | the manifest Application Id | default `TILL` |
+| `TILL_APPX_IDENTITY_NAME` | Package/Identity/Name | `NomadikGmbH.TILLBooks` |
+| `TILL_APPX_PUBLISHER` | Package/Identity/Publisher | `CN=55EA33D0-5006-4E93-B47B-976C37220DE4` |
+| `TILL_APPX_DISPLAY_NAME` | the reserved app name | `TILL Books` |
+| `TILL_APPX_VERSION` | the package version | from `store-version.cjs`, `1.0.0-beta.12` is `1.0.1200.0` |
+| `TILL_APPX_APPLICATION_ID` | the manifest Application Id | `TILL` |
 
-`publisherDisplayName` is fixed to "Nomadik GmbH" in `electron-builder.config.cjs`. While the two
-required variables are unset, the workflow builds no appx. Microsoft re-signs a Store submission,
-so the appx needs no certificate. The NSIS setup is unsigned for now, and SmartScreen will warn
-until it is signed.
+The Store refuses a package whose name is not reserved. "TILL" alone is taken there, so the Store
+app is called "TILL Books"; the direct downloads stay "TILL". `publisherDisplayName` is fixed to
+"Nomadik GmbH". Microsoft re-signs a Store submission, so the appx needs no certificate. The NSIS
+setup is unsigned for now, and SmartScreen will warn until it is signed.
